@@ -1,4 +1,4 @@
-//! One level of detail inside an already inset terminal tile.
+//! Bounded detail for the interior of a terminal tile.
 
 use disktree_core::treemap::{Rect as Canvas, squarify};
 use disktree_scanner::NodeId;
@@ -9,23 +9,45 @@ pub(super) fn children(
     id: NodeId,
     area: Rect,
 ) -> Vec<(Rect, String)> {
+    let mut result = Vec::new();
+    append(app, id, area, true, &mut result);
+    result
+}
+
+fn append(
+    app: &super::App,
+    id: NodeId,
+    area: Rect,
+    expand: bool,
+    result: &mut Vec<(Rect, String)>,
+) {
     let Some(tree) = &app.arena else {
-        return Vec::new();
+        return;
     };
     let metric = app.active_metric();
     let entries = tree
-        .children(id)
-        .filter(|&child| {
-            app.options.include_hidden || !tree.node(child).hidden()
-        })
-        .map(|child| (child, tree.node(child).value(metric)));
-    layout(area, entries)
-        .into_iter()
-        .map(|(rect, child)| {
-            let label = child.map_or("Other", |key| tree.name(key));
-            (rect, label.to_owned())
-        })
-        .collect()
+        .child_entries(id)
+        .filter(|(_, node, _)| app.options.include_hidden || !node.hidden())
+        .map(|(key, node, name)| ((key, name), node.value(metric)));
+    for (rect, child) in layout(area, entries) {
+        let Some((key, label)) = child else {
+            result.push((rect, "Other".to_owned()));
+            continue;
+        };
+        result.push((rect, label.to_owned()));
+        // Large folders can show one more generation below a three-row title.
+        // Stop here for smaller tiles and singletons: no useful comparison.
+        if expand
+            && rect.width >= 32
+            && rect.height >= 12
+            && key.is_dir()
+            && tree.child_count(key) > 1
+        {
+            let inside =
+                Rect::new(rect.x, rect.y + 3, rect.width, rect.height - 3);
+            append(app, key, inside, false, result);
+        }
+    }
 }
 
 // Keep only a handful of IDs even for directories with millions of files.

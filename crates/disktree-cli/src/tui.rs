@@ -2,16 +2,24 @@
 //! freshness badges (`fresh` / `stale` / `updating`), and click/enter
 //! priority-interruptible revalidation.
 
+#[cfg(test)]
+mod benchmark;
+mod cache;
 mod explorer;
+mod history;
+mod labels;
+mod mosaic;
 mod navigation;
 mod nested;
 mod pointer;
 mod theme;
+mod widgets;
 
 #[derive(Default)]
 struct Targets {
     rows: Vec<(Rect, usize)>,
     tiles: Vec<(Rect, usize)>,
+    crumbs: Vec<(Rect, PathBuf)>,
 }
 
 use crossterm::event::{
@@ -123,6 +131,10 @@ pub struct App {
     fullscreen: bool,
     map_focus: bool,
     pointer: pointer::Pointer,
+    view: cache::ViewCache,
+    mosaic: mosaic::MosaicCache,
+    history: history::History,
+    summaries: widgets::Summaries,
 }
 
 impl App {
@@ -156,16 +168,79 @@ impl App {
             tick: 0,
             split: true,
             hits: Targets::default(),
+            #[cfg(test)]
+            palette: theme::Theme::mint(),
+            #[cfg(not(test))]
             palette: theme::Theme::load(),
             use_mint: false,
             fullscreen: false,
             map_focus: false,
             pointer: pointer::Pointer::default(),
+            view: cache::ViewCache::default(),
+            mosaic: mosaic::MosaicCache::default(),
+            history: history::History::default(),
+            summaries: widgets::Summaries::default(),
         }
     }
 
     /// Apply an incoming [`ScanEvent`] from `disktree-scanner`.
-    pub fn apply_event(&mut self, event: ScanEvent) {
+    #[cfg(test)]
+    fn apply_event(&mut self, event: ScanEvent) {
+        self.apply_batch([event]);
+    }
+
+    // Preserve scanner event order but rebuild the visible view only once per burst.
+    fn apply_batch(
+        &mut self,
+        events: impl IntoIterator<Item = ScanEvent>,
+    ) -> bool {
+        let mut dirty = false;
+        let mut changed = false;
+        let mut anchor = None;
+        for event in events {
+            dirty = true;
+            if !changed
+                && matches!(
+                    &event,
+                    ScanEvent::Snapshot(_) | ScanEvent::SubtreeRefreshed { .. }
+                )
+            {
+                anchor = self.selected_name();
+                self.view.clear();
+                self.pointer = pointer::Pointer::default();
+                changed = true;
+            }
+            self.update(event);
+        }
+        if changed {
+            self.restore_selection(anchor.as_deref());
+        }
+        dirty
+    }
+
+    fn selected_name(&self) -> Option<String> {
+        let arena = self.arena.as_ref()?;
+        self.visible_children()
+            .get(self.selected)
+            .map(|&id| arena.name(id).to_owned())
+    }
+
+    fn restore_selection(&mut self, name: Option<&str>) {
+        let kids = self.visible_children();
+        if let (Some(name), Some(tree), Some(current)) =
+            (name, &self.arena, self.current_node_id())
+            && let Some((id, _, _)) = tree
+                .child_entries(current)
+                .find(|(_, _, label)| *label == name)
+            && let Some(index) = kids.iter().position(|&child| child == id)
+        {
+            self.selected = index;
+        } else {
+            self.selected = self.selected.min(kids.len().saturating_sub(1));
+        }
+    }
+
+    fn update(&mut self, event: ScanEvent) {
         match event {
             ScanEvent::Snapshot(snap) => self.apply_snapshot(snap),
             ScanEvent::SubtreeUpdating { path, .. } => {
@@ -182,7 +257,7 @@ impl App {
                 self.updating_paths.remove(&path);
                 if let Some(main_arena) = &mut self.arena {
                     if path == main_arena.root_path() {
-                        *main_arena = (*sub).clone();
+                        *main_arena = std::sync::Arc::unwrap_or_clone(sub);
                         self.freshness = Some(Freshness::Live { scanned_at });
                     } else if let Ok(rel) =
                         path.strip_prefix(main_arena.root_path())
@@ -205,9 +280,8 @@ impl App {
                                 .sort_children(self.options.byte_metric());
                         }
                     }
-                    self.clamp_selection();
                 } else {
-                    self.arena = Some((*sub).clone());
+                    self.arena = Some(std::sync::Arc::unwrap_or_clone(sub));
                 }
                 self.status_message =
                     Some(format!("Refreshed {}", path.display()));
@@ -232,11 +306,12 @@ impl App {
     }
 
     fn apply_snapshot(&mut self, snap: ScanSnapshot) {
-        let mut arena = (*snap.arena).clone();
-        arena.aggregate(
-            self.options.dedup_hardlinks,
-            self.options.include_hidden,
-        );
+        let mut arena = std::sync::Arc::unwrap_or_clone(snap.arena);
+        let settings =
+            (self.options.dedup_hardlinks, self.options.include_hidden);
+        if arena.aggregated_state() != Some(settings) {
+            arena.aggregate(settings.0, settings.1);
+        }
         arena.sort_children(self.options.byte_metric());
         self.revalidating = !matches!(
             snap.freshness,
@@ -247,7 +322,6 @@ impl App {
         self.storage_mode = snap.storage_mode;
         self.fallback_reason = snap.fallback_reason;
         self.arena = Some(arena);
-        self.clamp_selection();
     }
 
     /// Resolve `self.current_path` to its [`NodeId`] in the active arena.
@@ -267,7 +341,11 @@ impl App {
     }
 
     /// Visible, filtered, sorted child [`NodeId`]s for the current directory.
-    pub fn visible_children(&self) -> Vec<NodeId> {
+    pub fn visible_children(&self) -> std::sync::Arc<[NodeId]> {
+        self.view.entries(self)
+    }
+
+    fn compute_children(&self) -> Vec<(NodeId, u64)> {
         let Some(arena) = &self.arena else {
             return Vec::new();
         };
@@ -275,43 +353,32 @@ impl App {
             return Vec::new();
         };
         let needle = self.filter_text.trim().to_ascii_lowercase();
-        let mut kids: Vec<NodeId> = arena
-            .children(cur)
-            .filter(|&id| {
-                let node = arena.node(id);
-                if !self.options.include_hidden && node.hidden() {
-                    return false;
-                }
-                if !needle.is_empty()
-                    && !arena.name(id).to_ascii_lowercase().contains(&needle)
-                {
-                    return false;
-                }
-                true
+        // Decode packed leaves sequentially once, not during every comparison.
+        let metric = self.active_metric();
+        let mut kids: Vec<_> = arena
+            .child_entries(cur)
+            .filter(|(_, node, name)| {
+                (self.options.include_hidden || !node.hidden())
+                    && (needle.is_empty()
+                        || name.to_ascii_lowercase().contains(&needle))
+            })
+            .map(|(id, node, name)| {
+                let bytes = node.value(metric);
+                let rank = match self.sort_by {
+                    SortBy::Size => bytes,
+                    SortBy::Files => node.files,
+                    SortBy::Modified => {
+                        node.modified.cast_unsigned() ^ (1 << 63)
+                    }
+                    SortBy::Name => 0,
+                };
+                (std::cmp::Reverse(rank), name, id, bytes)
             })
             .collect();
-
-        let metric = self.active_metric();
-        kids.sort_unstable_by(|&a, &b| {
-            let na = arena.node(a);
-            let nb = arena.node(b);
-            match self.sort_by {
-                SortBy::Size => nb
-                    .value(metric)
-                    .cmp(&na.value(metric))
-                    .then_with(|| arena.name(a).cmp(arena.name(b))),
-                SortBy::Files => nb
-                    .files
-                    .cmp(&na.files)
-                    .then_with(|| arena.name(a).cmp(arena.name(b))),
-                SortBy::Modified => nb
-                    .modified
-                    .cmp(&na.modified)
-                    .then_with(|| arena.name(a).cmp(arena.name(b))),
-                SortBy::Name => arena.name(a).cmp(arena.name(b)),
-            }
-        });
-        kids
+        kids.sort_unstable_by_key(|&(rank, name, _, _)| (rank, name));
+        kids.into_iter()
+            .map(|(_, _, id, size)| (id, size))
+            .collect()
     }
 
     const fn active_metric(&self) -> Metric {
@@ -379,6 +446,11 @@ impl App {
         }
 
         match key.code {
+            KeyCode::Left | KeyCode::Right
+                if key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                return self.travel(key.code == KeyCode::Left);
+            }
             KeyCode::Char('q') => {
                 self.exit = Some(ExitAction::Quit);
             }
@@ -450,46 +522,21 @@ impl App {
                     && let Some(arena) = &self.arena
                     && arena.node(child_id).is_dir()
                 {
-                    let target = arena.path_of(child_id);
-                    let status = arena.node(child_id).status();
-                    self.current_path.clone_from(&target);
-                    self.filter_text.clear();
-                    self.selected = 0;
-                    // Priority-interrupt background refresh when descending
-                    // into a stale or unscanned directory!
-                    if matches!(
-                        status,
-                        SubtreeStatus::Stale { .. } | SubtreeStatus::Unscanned
-                    ) {
-                        self.updating_paths.insert(target.clone());
-                        return Some(target);
-                    }
+                    return self.visit(arena.path_of(child_id));
                 }
             }
             KeyCode::Backspace | KeyCode::Char('h') | KeyCode::Left => {
                 if self.current_path != self.root_path
                     && let Some(parent) = self.current_path.parent()
                 {
-                    let prev_path = self.current_path.clone();
-                    self.current_path = parent.to_path_buf();
-                    self.filter_text.clear();
-                    // Re-select the directory we just climbed out of.
-                    let kids = self.visible_children();
-                    if let Some(arena) = &self.arena {
-                        self.selected = kids
-                            .iter()
-                            .position(|&id| arena.path_of(id) == prev_path)
-                            .unwrap_or(0);
-                    } else {
-                        self.selected = 0;
-                    }
+                    return self.visit(parent.to_path_buf());
                 }
             }
             KeyCode::Char('a') => {
+                let selected = self.selected_name();
+                // The view sorts only its own rows. Avoid renumbering the whole arena.
                 self.options.apparent_size = !self.options.apparent_size;
-                if let Some(arena) = &mut self.arena {
-                    arena.sort_children(self.options.byte_metric());
-                }
+                self.restore_selection(selected.as_deref());
                 self.status_message = Some(if self.options.apparent_size {
                     "Showing apparent size (zero rescan)".to_owned()
                 } else {
@@ -497,6 +544,7 @@ impl App {
                 });
             }
             KeyCode::Char('H') => {
+                let selected = self.selected_name();
                 self.options.include_hidden = !self.options.include_hidden;
                 if let Some(arena) = &mut self.arena {
                     arena.aggregate(
@@ -505,7 +553,7 @@ impl App {
                     );
                     arena.sort_children(self.options.byte_metric());
                 }
-                self.clamp_selection();
+                self.restore_selection(selected.as_deref());
                 self.status_message = Some(if self.options.include_hidden {
                     "Showing hidden entries".to_owned()
                 } else {
@@ -513,7 +561,9 @@ impl App {
                 });
             }
             KeyCode::Char('s') => {
+                let selected = self.selected_name();
                 self.sort_by = self.sort_by.next();
+                self.restore_selection(selected.as_deref());
                 self.status_message =
                     Some(format!("Sorted by {}", self.sort_by.label()));
             }
@@ -758,8 +808,16 @@ impl App {
         let kids = self.visible_children();
         let now = unix_now();
 
+        // Two borders and the column header occupy three rows.
+        let count = usize::from(area.height.saturating_sub(3));
+        let first = self
+            .selected
+            .saturating_sub(count / 2)
+            .min(kids.len().saturating_sub(count));
         let rows: Vec<Row<'_>> = kids
             .iter()
+            .skip(first)
+            .take(count)
             .map(|&id| {
                 let node = arena.node(id);
                 let path = arena.path_of(id);
@@ -883,8 +941,8 @@ impl App {
         );
 
         let mut table_state = TableState::default();
-        if !kids.is_empty() {
-            table_state.select(Some(self.selected));
+        if !kids.is_empty() && count > 0 {
+            table_state.select(Some(self.selected - first));
         }
         frame.render_stateful_widget(table, area, &mut table_state);
     }
@@ -934,7 +992,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 19u16.min(area.height.saturating_sub(2));
+    let height = 20u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -945,6 +1003,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let help = Paragraph::new(vec![
         Line::from("  v                    Switch Explorer / table"),
         Line::from("  Tab / arrows         Focus list or map / move spatially"),
+        Line::from("  Alt+Left / Right     Back / forward; click a path above"),
         Line::from("  f / t                Fullscreen map / Mint or Omarchy"),
         Line::from("  Click / double-click Select / open; right-click goes up"),
         Line::from("  Wheel / hover        Move selection / highlight"),
@@ -997,11 +1056,10 @@ pub fn run_tui(
     let loop_res = (|| -> io::Result<()> {
         let mut dirty = true;
         while app.exit.is_none() {
-            // Drain all ready scanner events without blocking.
-            while let Ok(ev) = session.try_recv() {
-                app.apply_event(ev);
-                dirty = true;
-            }
+            // Bound bursts so continuous progress cannot starve keyboard input.
+            dirty |= app.apply_batch(
+                std::iter::from_fn(|| session.try_recv().ok()).take(128),
+            );
             // Avoid sorting large directories again on idle polls or mouse motion.
             if dirty {
                 app.tick = app.tick.wrapping_add(1);
@@ -1026,6 +1084,19 @@ pub fn run_tui(
                         key
                     }
                     Event::Mouse(mouse) if app.mode == InputMode::Normal => {
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                            && let Some((_, path)) =
+                                app.hits.crumbs.iter().find(|(r, _)| {
+                                    r.contains((mouse.column, mouse.row).into())
+                                })
+                        {
+                            app.pointer = pointer::Pointer::default();
+                            if let Some(path) = app.visit(path.clone()) {
+                                let _ = session.prioritize(&path);
+                            }
+                            dirty = true;
+                            continue;
+                        }
                         let Some(code) = app.mouse(mouse, &mut dirty) else {
                             continue;
                         };
@@ -1131,6 +1202,74 @@ mod tests {
             fallback_reason: None,
         }));
         app
+    }
+
+    #[test]
+    fn refresh_burst_preserves_selection_and_rebuilds_once() {
+        let mut app = sample_app();
+        let snapshot = || {
+            let mut arena = TreeArena::new(PathBuf::from("/demo"), "demo");
+            for (name, size) in [("new", 16384), ("stale_dir", 8192)] {
+                let dir = arena.add_child(
+                    arena.root(),
+                    name,
+                    NodeKind::Directory,
+                    0,
+                    0,
+                    100,
+                    NodeFlags::new(NodeKind::Directory),
+                );
+                arena.add_child(
+                    dir,
+                    "data",
+                    NodeKind::File,
+                    size,
+                    size,
+                    100,
+                    NodeFlags::new(NodeKind::File),
+                );
+            }
+            ScanEvent::Snapshot(ScanSnapshot {
+                arena: Arc::new(arena),
+                freshness: Freshness::Live { scanned_at: 200 },
+                stats: ScanStats::default(),
+                storage_mode: ActiveStorageMode::Persistent,
+                fallback_reason: None,
+            })
+        };
+        let before = app.view.generation();
+        app.apply_batch([snapshot(), snapshot()]);
+        assert_eq!(app.view.generation(), before + 2); // one clear, one rebuild
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.selected_name().as_deref(), Some("stale_dir"));
+        app.apply_event(ScanEvent::Finished);
+        assert_eq!(app.view.generation(), before + 2);
+    }
+
+    #[test]
+    fn large_maps_reveal_an_extra_level() {
+        let mut app = sample_app();
+        let tree = app.arena.as_mut().unwrap();
+        let dir = tree.find_relative(["stale_dir"]).unwrap();
+        tree.add_child(
+            dir,
+            "second.bin",
+            NodeKind::File,
+            8192,
+            4000,
+            100,
+            NodeFlags::new(NodeKind::File),
+        );
+        tree.aggregate(true, true);
+        let labels = |width, height| {
+            nested::children(
+                &app,
+                app.arena.as_ref().unwrap().root(),
+                Rect::new(0, 0, width, height),
+            )
+        };
+        assert!(!labels(20, 8).iter().any(|(_, name)| name == "second.bin"));
+        assert!(labels(100, 30).iter().any(|(_, name)| name == "second.bin"));
     }
 
     #[test]
