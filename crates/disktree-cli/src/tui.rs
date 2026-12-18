@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod benchmark;
 mod cache;
+mod changes;
 mod explorer;
 mod history;
 mod insights;
@@ -92,6 +93,7 @@ pub enum InputMode {
     Normal,
     Filter,
     Insights,
+    Changes,
     Help,
 }
 
@@ -137,6 +139,8 @@ pub struct App {
     mosaic: mosaic::MosaicCache,
     history: history::History,
     insights: insights::Insights,
+    changes: changes::Changes,
+    scan_failed: bool,
     summaries: widgets::Summaries,
 }
 
@@ -183,6 +187,8 @@ impl App {
             mosaic: mosaic::MosaicCache::default(),
             history: history::History::default(),
             insights: insights::Insights::default(),
+            changes: changes::Changes::default(),
+            scan_failed: false,
             summaries: widgets::Summaries::default(),
         }
     }
@@ -246,11 +252,17 @@ impl App {
     }
 
     fn update(&mut self, event: ScanEvent) {
+        if self.mode == InputMode::Changes
+            && !matches!(&event, ScanEvent::Progress { .. })
+        {
+            self.changes.invalidate();
+        }
         match event {
             ScanEvent::Snapshot(snap) => self.apply_snapshot(snap),
             ScanEvent::SubtreeUpdating { path, .. } => {
                 self.updating_paths.insert(path.clone());
-                self.revalidating = true;
+                // A manual refresh ends with SubtreeRefreshed, not Finished.
+                // Keep its lifetime separate from background revalidation.
                 self.active_scan_path = Some(path);
             }
             ScanEvent::SubtreeRefreshed {
@@ -260,9 +272,20 @@ impl App {
                 ..
             } => {
                 self.updating_paths.remove(&path);
+                if self.active_scan_path.as_ref() == Some(&path) {
+                    self.active_scan_path = None;
+                }
                 if let Some(main_arena) = &mut self.arena {
                     if path == main_arena.root_path() {
                         *main_arena = std::sync::Arc::unwrap_or_clone(sub);
+                        let settings = (
+                            self.options.dedup_hardlinks,
+                            self.options.include_hidden,
+                        );
+                        if main_arena.aggregated_state() != Some(settings) {
+                            main_arena.aggregate(settings.0, settings.1);
+                        }
+                        self.scan_failed = false;
                         self.freshness = Some(Freshness::Live { scanned_at });
                     } else if let Ok(rel) =
                         path.strip_prefix(main_arena.root_path())
@@ -300,6 +323,9 @@ impl App {
                 self.fallback_reason = Some(reason);
             }
             ScanEvent::Error { message } => {
+                self.scan_failed = true;
+                self.updating_paths.clear();
+                self.active_scan_path = None;
                 self.status_message = Some(format!("Error: {message}"));
             }
             ScanEvent::Finished => {
@@ -311,6 +337,7 @@ impl App {
     }
 
     fn apply_snapshot(&mut self, snap: ScanSnapshot) {
+        self.scan_failed = false;
         let mut arena = std::sync::Arc::unwrap_or_clone(snap.arena);
         let settings =
             (self.options.dedup_hardlinks, self.options.include_hidden);
@@ -417,7 +444,14 @@ impl App {
             return None;
         }
 
+        if key.code == KeyCode::Char('d')
+            && matches!(self.mode, InputMode::Insights | InputMode::Normal)
+        {
+            self.open_changes();
+            return None;
+        }
         match self.mode {
+            InputMode::Changes => return self.changes_key(key.code),
             InputMode::Insights => return self.insight_key(key.code),
             InputMode::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
@@ -627,6 +661,10 @@ impl App {
     /// Render the current state to a Ratatui [`Frame`].
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         self.hits = Targets::default();
+        if self.mode == InputMode::Changes {
+            self.draw_changes(frame);
+            return;
+        }
         if self.mode == InputMode::Insights {
             self.draw_insights(frame);
             return;
@@ -1004,7 +1042,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 21u16.min(area.height.saturating_sub(2));
+    let height = 22u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1014,6 +1052,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Clear, rect);
     let help = Paragraph::new(vec![
         Line::from("  i                    Insights for the whole folder"),
+        Line::from("  d                    Compare snapshots; s saves locally"),
         Line::from("  v                    Switch Explorer / table"),
         Line::from("  Tab / arrows         Focus list or map / move spatially"),
         Line::from("  Alt+Left / Right     Back / forward; click a path above"),
@@ -1121,8 +1160,12 @@ pub fn run_tui(
                     _ => continue,
                 };
                 dirty = true;
-                if let Some(prio_path) = app.handle_key(key) {
-                    let _ = session.prioritize(&prio_path);
+                if let Some(prio_path) = app.handle_key(key)
+                    && let Err(err) = session.prioritize(&prio_path)
+                {
+                    app.update(ScanEvent::Error {
+                        message: err.to_string(),
+                    });
                 }
             }
         }

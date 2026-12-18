@@ -48,6 +48,35 @@ is a promise of recoverable space. Modification time is neither last access
 nor evidence of new disk usage; unknown or future dates are excluded from
 both time windows.
 
+## Space changes
+
+Press `d` from Explorer or Insights. History is opt-in: the first time, press
+`R` to refresh the scan root, wait for the results, then `s` to save a local
+baseline. Later, run `dtree --fresh` with the same root, navigate to the
+same folder and press `d` again. The current view is compared with the most
+recent matching snapshot. `R` also updates an open comparison. Saving records
+the displayed scan, which may be cached; it does not force a new scan.
+
+- Left/right: older/newer saved baseline. `1`: latest. `2` / `3`: newest
+  baseline saved at least 24 hours / seven days ago. These use save times,
+  not file modification dates. Missing history is never extrapolated.
+- Up/down or `j`/`k`: select a change. `Enter`: open an existing folder.
+  `Esc` or `d`: return. Only `s` writes a history snapshot.
+- Rows are immediate child directories, including their recursive sizes,
+  sorted by absolute change. `[files here]` combines direct non-directory
+  entries. Renames appear as one disappearance and one addition. The name
+  filter is ignored. Totals reflect scan accounting, not volume free space.
+
+Snapshots are scoped by scan root, current folder, byte metric, hidden policy,
+depth, mount boundaries, link following and hardlink deduplication. Use the same
+settings to compare. Incomplete scans or reported read errors block saving.
+Local JSON records contain paths, immediate folder names, sizes, settings and
+timestamps, not individual file names or contents. Files under
+`$XDG_STATE_HOME/disktree-cli/history-v1/` (default
+`~/.local/state/disktree-cli/history-v1/`) retain up to 32 snapshots or 16 MiB
+per scope. Remove the corresponding JSON file to forget its history. No daemon
+or scheduled task is installed.
+
 ## Reproducing the warm redraw benchmark
 
 ```sh

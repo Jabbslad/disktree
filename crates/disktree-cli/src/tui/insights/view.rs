@@ -36,7 +36,7 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
         if width < 72 {
             "←→ view  ↑↓ move  Enter show  Esc back"
         } else {
-            "←→ view    ↑↓ move    Enter reveal in Explorer    Esc back"
+            "←→ view    ↑↓ move    Enter reveal    d changes    Esc back"
         },
         p.mint,
     );
