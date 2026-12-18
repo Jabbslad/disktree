@@ -1292,18 +1292,31 @@ fn load_shard_recursive(
     let mut stack: Vec<(NodeId, u64)> =
         decoded.external_links.into_iter().rev().collect();
 
+    let mut visited = FxHashSet::default();
+    visited.insert(entry.chunk_id);
     while let Some((stub_node_id, ext_dir_id)) = stack.pop() {
-        let Some(child_entry) =
-            read_dir_entry(dir_index, host_key, ext_dir_id)?
-        else {
-            continue;
-        };
+        let child_entry = read_dir_entry(dir_index, host_key, ext_dir_id)?
+            .ok_or_else(|| FallbackReason::DatabaseUnavailable {
+                detail: format!("missing external directory {ext_dir_id}"),
+            })?;
         if child_entry.chunk_id == 0 {
             decoded
                 .arena
                 .set_dir_status(stub_node_id, SubtreeStatus::Unscanned);
             tracker.observe(0, now, ttl_secs);
             continue;
+        }
+        // A missing, cyclic or independently rewritten shard cannot be evidence
+        // that an otherwise fresh tree is complete under the root's policy.
+        if child_entry.options_mask != entry.options_mask
+            || !visited.insert(child_entry.chunk_id)
+        {
+            return Err(FallbackReason::DatabaseUnavailable {
+                detail: format!(
+                    "incompatible or repeated chunk {}",
+                    child_entry.chunk_id
+                ),
+            });
         }
         let raw = chunks
             .get((host_key, child_entry.chunk_id))

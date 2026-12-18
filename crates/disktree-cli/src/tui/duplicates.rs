@@ -1,4 +1,5 @@
 //! A duplicate scan is explicit, cancellable and scoped to the current folder.
+mod meter;
 pub(super) mod scan;
 use super::{
     App, Frame, InputMode, KeyCode, PathBuf, Rect,
@@ -21,6 +22,18 @@ pub(super) struct Duplicates {
     from_insights: bool,
 }
 impl Duplicates {
+    pub(super) fn invalidate(&mut self) {
+        if self.job.is_some()
+            || !self.report.groups.is_empty()
+            || !self.note.is_empty()
+        {
+            self.job = None;
+            self.report = Results::default();
+            self.group = 0;
+            self.row = 0;
+            self.note = "Snapshot changed · press r to scan again".into();
+        }
+    }
     pub(super) const fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -32,8 +45,15 @@ impl Duplicates {
             Ok(report) => {
                 self.report = report;
                 self.note = format!(
-                    "{} skipped (links, Trash, read errors or changes) · SHA-256 verified",
-                    job.progress.skipped.load(Ordering::Relaxed)
+                    "{} read · {} hash hits · {} skipped · {}",
+                    human_bytes(job.progress.bytes.load(Ordering::Relaxed)),
+                    job.progress.hits.load(Ordering::Relaxed),
+                    job.progress.skipped.load(Ordering::Relaxed),
+                    if job.progress.cache_error.load(Ordering::Relaxed) {
+                        "cache not saved"
+                    } else {
+                        "SHA-256"
+                    }
                 );
             }
             Err(TryRecvError::Disconnected) => {
@@ -79,6 +99,13 @@ impl App {
             return;
         }
         if self.revalidating
+            || !matches!(
+                self.freshness,
+                Some(
+                    super::Freshness::Fresh { .. }
+                        | super::Freshness::Live { .. }
+                )
+            )
             || !self.updating_paths.is_empty()
             || self.scan_failed
             || self.arena.is_none()
@@ -199,16 +226,52 @@ impl App {
                 5,
                 room,
                 &format!(
-                    "{} files · {} read",
+                    "{} files · {} skipped",
                     progress.files.load(Ordering::Relaxed),
-                    human_bytes(progress.bytes.load(Ordering::Relaxed))
+                    progress.skipped.load(Ordering::Relaxed)
                 ),
                 p.fg,
             );
-            text(buf, 2, 7, room, "Esc cancel · no files changed", p.dim);
+            let total = progress.total.load(Ordering::Relaxed);
+            let done = progress.done.load(Ordering::Relaxed).min(total);
+            let (plan, io) = meter::lines(
+                job.started.elapsed(),
+                progress.bytes.load(Ordering::Relaxed),
+                total,
+                done,
+                progress.hits.load(Ordering::Relaxed),
+            );
+            fill(buf, Rect::new(2, 7, room, 1), p.line);
+            if total > 0 {
+                let filled = (u128::from(room) * u128::from(done)
+                    / u128::from(total)) as u16;
+                if filled > 0 {
+                    fill(buf, Rect::new(2, 7, filled, 1), p.mint);
+                }
+            }
+            text(buf, 2, 9, room, &plan, p.fg);
+            text(buf, 2, 10, room, &io, p.dim);
+            text(
+                buf,
+                2,
+                12,
+                room,
+                "Esc cancel · no source files changed",
+                p.dim,
+            );
             return;
         }
         text(buf, 2, height - 3, room, &panel.note, p.dim);
+        if self.stats.errors > 0 {
+            text(
+                buf,
+                2,
+                1,
+                room,
+                "Incomplete scan: read errors · results may omit files",
+                p.colors[2].0,
+            );
+        }
         text(
             buf,
             2,
@@ -233,8 +296,9 @@ impl App {
             2,
             room,
             &format!(
-                "{} groups  ·  {} extra content (not free space)",
+                "{} group{}  ·  {} extra content (not free space)",
                 groups.len(),
+                if groups.len() == 1 { "" } else { "s" },
                 human_bytes(panel.report.excess())
             ),
             p.fg,

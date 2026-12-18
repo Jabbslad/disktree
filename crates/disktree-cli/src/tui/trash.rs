@@ -11,7 +11,12 @@ use disktree_core::removal::{
 };
 use disktree_scanner::{NodeKind, ScanSession};
 use ratatui::text::Span;
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::TryRecvError,
+};
+mod guard;
+use guard::Verification;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -19,6 +24,7 @@ mod tests;
 pub(super) struct Trash {
     previous: InputMode,
     review: Option<Review>,
+    verifying: Option<Verification>,
     running: Option<RemovalHandle>,
     message: String,
     answer: String,
@@ -28,6 +34,7 @@ struct Review {
     target: Target,
     stamp: Stamp,
     survivor: Option<CopyFile>,
+    parents: Vec<(PathBuf, Stamp)>,
 }
 impl Review {
     fn checked(&self, root: &Path) -> Result<removal::Plan> {
@@ -46,10 +53,7 @@ impl Review {
                     && !s.chars().any(char::is_control)),
             "Unsafe filename"
         );
-        ensure!(
-            removal::detect_trash_backend().is_available(),
-            "No Trash backend available"
-        );
+        self.validate(&self.target, removal::detect_trash_backend())?;
         let plan = removal::plan(std::slice::from_ref(&self.target), root);
         if let Some(blocked) = plan.blocked.first() {
             anyhow::bail!("{}", blocked.reason);
@@ -88,7 +92,17 @@ impl App {
                 && self.updating_paths.is_empty(),
             "Wait for a complete scan or refresh with R"
         );
-        let review = if self.mode == InputMode::Duplicates {
+        ensure!(
+            matches!(
+                self.freshness,
+                Some(
+                    super::Freshness::Fresh { .. }
+                        | super::Freshness::Live { .. }
+                )
+            ),
+            "Scan incomplete; refresh first"
+        );
+        let mut review = if self.mode == InputMode::Duplicates {
             let (item, other) = self
                 .duplicates
                 .pair()
@@ -102,6 +116,7 @@ impl App {
                 },
                 stamp: item.stamp,
                 survivor: Some(other),
+                parents: Vec::new(),
             }
         } else {
             let tree = self.arena.as_ref().context("Nothing selected")?;
@@ -122,6 +137,24 @@ impl App {
                     || self.hits.tiles.iter().any(|&(_, i)| i == self.selected),
                 "Select a visible tile or use the list"
             );
+            if node.is_dir() {
+                ensure!(
+                    self.stats.errors == 0 && self.options.max_depth.is_none(),
+                    "Incomplete coverage; refusing folder move"
+                );
+                let mut dirs = vec![id];
+                while let Some(dir) = dirs.pop() {
+                    for (child, entry, _) in tree.child_entries(dir) {
+                        ensure!(
+                            !entry.read_error(),
+                            "Folder contains unreadable entries"
+                        );
+                        if entry.is_dir() {
+                            dirs.push(child);
+                        }
+                    }
+                }
+            }
             let path = tree.path_of(id);
             ensure!(
                 path.parent() == Some(self.current_path.as_path()),
@@ -141,8 +174,10 @@ impl App {
                 },
                 stamp,
                 survivor: None,
+                parents: Vec::new(),
             }
         };
+        review.bind(&self.root_path)?;
         review.checked(&self.root_path)?;
         Ok(review)
     }
@@ -152,6 +187,19 @@ impl App {
             ..Trash::default()
         };
         match self.prepare_trash() {
+            Ok(item) if item.survivor.is_some() => {
+                match Verification::start(item) {
+                    Ok(job) => {
+                        trash.verifying = Some(job);
+                        trash.message =
+                            "Comparing both files byte for byte…".into();
+                    }
+                    Err(err) => {
+                        trash.message =
+                            format!("Verification unavailable: {err}");
+                    }
+                }
+            }
             Ok(item) => trash.review = Some(item),
             Err(err) => trash.message = format!("Blocked: {err}"),
         }
@@ -160,6 +208,11 @@ impl App {
     }
     pub(super) fn trash_key(&mut self, code: KeyCode) {
         if self.trash.running.is_some() {
+            return;
+        }
+        if self.trash.verifying.is_some()
+            && !matches!(code, KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q'))
+        {
             return;
         }
         if matches!(code, KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q'))
@@ -198,8 +251,15 @@ impl App {
                 }
                 match review.checked(&self.root_path) {
                     Ok(plan) => {
-                        self.trash.running =
-                            Some(removal::spawn(plan, RemovalMode::Trash));
+                        self.trash.running = Some(removal::spawn_guarded(
+                            plan,
+                            RemovalMode::Trash,
+                            move |target, backend| {
+                                review
+                                    .validate(target, backend)
+                                    .map_err(std::io::Error::other)
+                            },
+                        ));
                         self.trash.message = "Moving to Trash…".into();
                     }
                     Err(err) => {
@@ -214,13 +274,61 @@ impl App {
             _ => {}
         }
     }
+    pub(super) const fn trash_running(&self) -> bool {
+        self.trash.running.is_some()
+    }
+    pub(super) fn cancel_pending_review(&mut self) {
+        if self.trash.verifying.is_some() || self.trash.review.is_some() {
+            self.trash.verifying = None;
+            self.trash.review = None;
+            self.trash.answer.clear();
+            self.trash.message = "Scan changed; review again".into();
+        }
+    }
+    fn poll_verification(&mut self) -> bool {
+        let Some(job) = &self.trash.verifying else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.trash.message = "Verification interrupted".into();
+            }
+            Ok(Err(err)) => {
+                self.trash.message = format!("Verification failed: {err}");
+            }
+            Ok(Ok(item)) => match item.checked(&self.root_path) {
+                Ok(_) => {
+                    self.trash.review = Some(item);
+                    self.trash.answer.clear();
+                    self.trash.shown = false;
+                }
+                Err(err) => self.trash.message = format!("Blocked: {err}"),
+            },
+        }
+        self.trash.verifying = None;
+        true
+    }
     pub(super) fn poll_trash(&mut self, session: &ScanSession) -> bool {
+        if self.poll_verification() {
+            return true;
+        }
         let Some(handle) = &self.trash.running else {
             return false;
         };
-        while let Some(event) = handle.poll() {
-            let RemovalEvent::Item { path, outcome, .. } = event else {
-                continue;
+        loop {
+            let (path, outcome) = match handle.try_poll() {
+                Ok(RemovalEvent::Start { .. }) => continue,
+                Ok(RemovalEvent::Item { path, outcome, .. }) => (path, outcome),
+                Err(TryRecvError::Empty) => return false,
+                _ => {
+                    self.trash.running = None;
+                    self.trash.message =
+                        "Unknown outcome · refresh with R before retrying"
+                            .into();
+                    self.scan_failed = true;
+                    return true;
+                }
             };
             self.trash.running = None;
             match outcome {
@@ -230,13 +338,19 @@ impl App {
                     self.insights.invalidate();
                     self.space =
                         disktree_scanner::space_info(&self.root_path).ok();
-                    let _ = session.invalidate(std::slice::from_ref(&path));
+                    let cache_error = session
+                        .invalidate(std::slice::from_ref(&path))
+                        .is_err();
                     self.trash.message = match session
                         .prioritize(&self.root_path)
                     {
                         Ok(()) => {
                             self.updating_paths.insert(self.root_path.clone());
-                            "Moved to Trash · refreshing scan".into()
+                            if cache_error {
+                                "Moved · cache invalidation failed; rerun --fresh".into()
+                            } else {
+                                "Moved to Trash · refreshing scan".into()
+                            }
                         }
                         Err(err) => {
                             self.scan_failed = true;
@@ -248,7 +362,6 @@ impl App {
             }
             return true;
         }
-        false
     }
     pub(super) fn draw_trash(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
@@ -276,7 +389,16 @@ impl App {
         text(buf, 2, 1, room, "◆ MOVE TO TRASH", warn);
         let Some(review) = &self.trash.review else {
             text(buf, 2, 4, room, &self.trash.message, p.fg);
-            if self.trash.running.is_none() {
+            if self.trash.verifying.is_some() {
+                text(
+                    buf,
+                    2,
+                    7,
+                    room,
+                    "Esc cancels · confirmation still required",
+                    p.dim,
+                );
+            } else if self.trash.running.is_none() {
                 text(buf, 2, 7, room, "Enter or Esc to return", p.dim);
             }
             return;
@@ -290,7 +412,7 @@ impl App {
         let mut lines = wrap_path(&review.target.path, room);
         if let Some(other) = &review.survivor {
             lines.push(String::new());
-            lines.push("Another verified copy will remain:".into());
+            lines.push("Verified byte-for-byte against:".into());
             lines.extend(wrap_path(&other.path, room));
         }
         if lines.len() > usize::from(height - 11) {
@@ -310,9 +432,9 @@ impl App {
         }
         let size = human_bytes(review.target.bytes);
         let info = if review.target.is_dir {
-            format!("{size} visible · whole folder will move")
+            format!("{size} logical · whole folder moves")
         } else {
-            format!("{size} · no permanent fallback")
+            format!("{size} logical · Trash retains space")
         };
         text(buf, 2, height - 5, room, &info, p.dim);
         text(

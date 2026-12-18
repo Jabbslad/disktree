@@ -32,6 +32,42 @@ fn full_hash_rejects_identical_samples_with_different_middle() {
     assert_eq!(hidden.groups[0].len(), 3);
 }
 #[test]
+fn mixed_warm_and_new_files_share_the_same_comparison_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut tree = TreeArena::new(root.clone(), "test");
+    let data = vec![9u8; BLOCK];
+    let mut db = cache::Cache::load_from(&root.join("hashes"));
+    for name in ["one", "two", "new"] {
+        fs::write(root.join(name), &data).unwrap();
+        add(&mut tree, name, BLOCK as u64);
+    }
+    tree.finish_building();
+    let hash: [u8; 32] = Sha256::digest(&data).into();
+    db.put(&Stamp::at(&root.join("one")).unwrap(), hash);
+    let p = Progress::default();
+    let groups =
+        scan_with_cache(&tree, tree.root(), true, &p, &mut db).unwrap();
+    assert_eq!(groups.groups[0].len(), 3);
+    assert_eq!(p.hits.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        p.done.load(Ordering::Relaxed),
+        p.total.load(Ordering::Relaxed)
+    );
+    let mut altered = data;
+    altered[BLOCK / 2] = 0;
+    fs::write(root.join("replacement"), altered).unwrap();
+    fs::rename(root.join("replacement"), root.join("two")).unwrap();
+    let p = Progress::default();
+    let changed =
+        scan_with_cache(&tree, tree.root(), true, &p, &mut db).unwrap();
+    assert_eq!(changed.groups.len(), 1);
+    assert_eq!(changed.groups[0].len(), 2);
+    assert_eq!(p.hits.load(Ordering::Relaxed), 2);
+    assert!(changed.groups[0].iter().all(|f| f.path != root.join("two")));
+}
+
+#[test]
 fn excludes_links_empty_files_and_size_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

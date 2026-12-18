@@ -1034,6 +1034,11 @@ impl RemovalHandle {
         self.events.try_recv().ok()
     }
 
+    /// Distinguish idle workers from those that exited without an outcome.
+    pub fn try_poll(&self) -> Result<RemovalEvent, mpsc::TryRecvError> {
+        self.events.try_recv()
+    }
+
     /// Stop before the next target starts.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -1042,6 +1047,16 @@ impl RemovalHandle {
 
 /// Start removing the plan's targets on a worker thread.
 pub fn spawn(plan: Plan, mode: RemovalMode) -> RemovalHandle {
+    spawn_guarded(plan, mode, |_, _| Ok(()))
+}
+
+/// Revalidate caller-owned review tokens on the worker, after mount and link
+/// checks and immediately before handing each path to the removal backend.
+pub fn spawn_guarded(
+    plan: Plan,
+    mode: RemovalMode,
+    guard: impl Fn(&Target, TrashBackend) -> io::Result<()> + Send + 'static,
+) -> RemovalHandle {
     let (sender, events) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = Arc::clone(&cancel);
@@ -1055,7 +1070,7 @@ pub fn spawn(plan: Plan, mode: RemovalMode) -> RemovalHandle {
         .name("disktree-remove".into())
         .spawn({
             let sender = sender.clone();
-            move || run(&plan, mode, backend, &worker_cancel, &sender)
+            move || run(&plan, mode, backend, &worker_cancel, &sender, &guard)
         });
     if let Err(error) = worker {
         let _ = sender.send(RemovalEvent::Item {
@@ -1076,6 +1091,7 @@ fn run(
     backend: TrashBackend,
     cancel: &AtomicBool,
     sender: &mpsc::Sender<RemovalEvent>,
+    guard: &dyn Fn(&Target, TrashBackend) -> io::Result<()>,
 ) {
     let _ = sender.send(RemovalEvent::Start {
         total: plan.targets.len(),
@@ -1124,6 +1140,8 @@ fn run(
             });
         let outcome = if let Some(reason) = reason {
             Err(io::Error::other(reason))
+        } else if let Err(error) = guard(target, backend) {
+            Err(error)
         } else {
             // A symlink removal changes its parent's volume, and a partial
             // removal may change capacity even if the operation returns Err.
@@ -2050,6 +2068,7 @@ mod tests {
             TrashBackend::Unavailable,
             &AtomicBool::new(false),
             &sender,
+            &|_, _| Ok(()),
         );
         assert_eq!(
             fs::read(&raw_child).expect("raw child survives"),
@@ -2105,6 +2124,7 @@ mod tests {
             TrashBackend::Unavailable,
             &AtomicBool::new(false),
             &sender,
+            &|_, _| Ok(()),
         );
         assert!(!marked.exists(), "the scanned Unicode entry is removed");
         assert_eq!(

@@ -60,6 +60,8 @@ pub enum ScanEvent {
         path: PathBuf,
         arena: Arc<TreeArena>,
         scanned_at: u64,
+        /// Only a completed targeted walk has standalone error counters.
+        stats: Option<ScanStats>,
         priority: Priority,
     },
     /// Periodic progress counters during a live walk.
@@ -419,7 +421,7 @@ impl Scanner {
                     dirs: u64::from(root_node.dirs),
                     allocated_bytes: root_node.allocated_bytes,
                     apparent_bytes: root_node.apparent_bytes,
-                    errors: 0,
+                    errors: cached.arena.unreadable_directories(),
                     skipped_fresh_dirs: u64::from(root_node.dirs),
                     walked_dirs: 0,
                     duration_ms: started.elapsed().as_millis() as u64,
@@ -935,8 +937,11 @@ impl ScanSession {
         match db.invalidate(&self.host, paths) {
             Ok(report) => Ok(report),
             Err(reason) => {
+                let error = io::Error::other(format!(
+                    "Cache invalidation failed: {reason:?}"
+                ));
                 downgrade_storage(&self.storage, reason);
-                Ok(InvalidateReport::default())
+                Err(error)
             }
         }
     }
@@ -1227,6 +1232,7 @@ fn run_priority_loop(
                                     path: target,
                                     arena,
                                     scanned_at: outcome.scanned_at,
+                                    stats: Some(outcome.stats),
                                     priority,
                                 });
                         }
@@ -1338,6 +1344,7 @@ fn run_checkpoint_writer(
                     path,
                     arena,
                     priority: Priority::Background,
+                    stats: None,
                     scanned_at: now,
                 });
             }

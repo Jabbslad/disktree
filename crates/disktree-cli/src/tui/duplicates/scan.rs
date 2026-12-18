@@ -15,7 +15,11 @@ use std::{
 };
 
 #[cfg(all(test, unix))]
+mod bench;
+mod cache;
+#[cfg(all(test, unix))]
 mod tests;
+pub(in crate::tui) mod verify;
 
 const SAMPLE: usize = 64 * 1024;
 const BLOCK: usize = 1024 * 1024;
@@ -93,6 +97,10 @@ pub(super) struct Progress {
     pub(super) files: AtomicU64,
     pub(super) bytes: AtomicU64,
     pub(super) skipped: AtomicU64,
+    pub(super) hits: AtomicU64,
+    pub(super) total: AtomicU64,
+    pub(super) done: AtomicU64,
+    pub(super) cache_error: AtomicBool,
 }
 impl Progress {
     fn check(&self) -> io::Result<()> {
@@ -101,6 +109,13 @@ impl Progress {
         } else {
             Ok(())
         }
+    }
+    fn advance(&self, n: u64) {
+        let _ = self.done.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |old| Some(old.saturating_add(n)),
+        );
     }
     fn skip(&self) {
         self.skipped.fetch_add(1, Ordering::Relaxed);
@@ -121,6 +136,7 @@ impl Results {
 }
 
 pub(super) struct Job {
+    pub(super) started: std::time::Instant,
     pub(super) progress: Arc<Progress>,
     pub(super) rx: mpsc::Receiver<Results>,
 }
@@ -141,11 +157,22 @@ impl Job {
         thread::Builder::new()
             .name("dtree-duplicates".into())
             .spawn(move || {
-                if let Ok(data) = scan(&tree, root, hidden, &state) {
+                let mut cache = cache::Cache::load();
+                if let Ok(data) =
+                    scan_with_cache(&tree, root, hidden, &state, &mut cache)
+                    && state.check().is_ok()
+                {
+                    if cache.save().is_err() {
+                        state.cache_error.store(true, Ordering::Relaxed);
+                    }
                     let _ = tx.send(data);
                 }
             })?;
-        Ok(Self { progress, rx })
+        Ok(Self {
+            progress,
+            rx,
+            started: std::time::Instant::now(),
+        })
     }
 }
 
@@ -189,6 +216,7 @@ fn digest(
         file.read_exact(&mut buf[..n])?;
         hash.update(&buf[..n]);
         progress.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        progress.advance(n as u64);
         left -= n as u64;
         if partial && left > 0 {
             left = SAMPLE as u64;
@@ -210,11 +238,32 @@ pub(in crate::tui) fn in_trash(path: &Path) -> bool {
     path.iter().any(|name| name.to_str().is_some_and(is_bin))
 }
 
+#[cfg(all(test, unix))]
 fn scan(
     tree: &TreeArena,
     root: NodeId,
     hidden: bool,
     progress: &Progress,
+) -> io::Result<Results> {
+    let tmp = tempfile::tempdir()?;
+    let mut cache = cache::Cache::load_from(&tmp.path().join("test-cache"));
+    scan_with_cache(tree, root, hidden, progress, &mut cache)
+}
+
+const fn budget(len: u64) -> u64 {
+    if len > 2 * SAMPLE as u64 {
+        len.saturating_add(2 * SAMPLE as u64)
+    } else {
+        len
+    }
+}
+
+fn scan_with_cache(
+    tree: &TreeArena,
+    root: NodeId,
+    hidden: bool,
+    progress: &Progress,
+    cache: &mut cache::Cache,
 ) -> io::Result<Results> {
     let mut work = vec![root];
     let mut candidates = Vec::new();
@@ -243,6 +292,13 @@ fn scan(
         }
     }
     candidates.sort_unstable_by_key(|&(len, _)| std::cmp::Reverse(len));
+    let planned = candidates
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|b| b.len() > 1)
+        .fold(0u64, |sum, b| {
+            sum.saturating_add(budget(b[0].0).saturating_mul(b.len() as u64))
+        });
+    progress.total.store(planned, Ordering::Relaxed);
     let mut buf = vec![0; BLOCK];
     let mut results = Results::default();
     for batch in candidates.chunk_by(|a, b| a.0 == b.0) {
@@ -250,7 +306,9 @@ fn scan(
         if batch.len() < 2 {
             continue;
         }
-        let mut samples = BTreeMap::<_, Vec<_>>::new();
+        let mut items = Vec::new();
+        let len = batch[0].0;
+        let start = progress.done.load(Ordering::Relaxed);
         #[cfg(unix)]
         let mut seen = rustc_hash::FxHashSet::default();
         for &(len, id) in batch {
@@ -270,31 +328,65 @@ fn scan(
                 progress.skip();
                 continue;
             }
-            let item = CopyFile { path, stamp };
-            if let Ok(key) = digest(&item, true, &mut buf, progress) {
-                samples.entry(key).or_default().push(item);
-            } else {
-                progress.skip();
+            let cached = cache.get(&stamp);
+            if cached.is_some() {
+                // A cached digest cannot establish current read access or identity.
+                if !open(&path)
+                    .and_then(|f| Stamp::from(&f.metadata()?))
+                    .is_ok_and(|s| s == stamp)
+                {
+                    progress.skip();
+                    continue;
+                }
+                progress.hits.fetch_add(1, Ordering::Relaxed);
             }
+            items.push((CopyFile { path, stamp }, cached));
         }
-        for group in samples.into_values().filter(|g| g.len() > 1) {
-            if batch[0].0 <= 2 * SAMPLE as u64 {
-                results.groups.push(group);
-                continue;
-            }
-            let mut verified = BTreeMap::<_, Vec<_>>::new();
-            for item in group {
+        // Mixed batches must compare cached and new files together. Otherwise a
+        // newly copied model could never match an older cached original.
+        if len > 2 * SAMPLE as u64
+            && items.iter().any(|(_, hash)| hash.is_none())
+        {
+            let mut samples = BTreeMap::<_, Vec<_>>::new();
+            for (file, hash) in std::mem::take(&mut items) {
                 progress.check()?;
-                if let Ok(key) = digest(&item, false, &mut buf, progress) {
-                    verified.entry(key).or_default().push(item);
+                if let Ok(sample) = digest(&file, true, &mut buf, progress) {
+                    samples.entry(sample).or_default().push((file, hash));
                 } else {
                     progress.skip();
                 }
             }
-            results
-                .groups
-                .extend(verified.into_values().filter(|g| g.len() > 1));
+            for group in samples.into_values() {
+                if group.len() > 1 {
+                    items.extend(group);
+                } else {
+                    progress.advance(len);
+                }
+            }
         }
+        let mut verified = BTreeMap::<_, Vec<_>>::new();
+        for (item, cached) in items {
+            progress.check()?;
+            let key = if let Some(hash) = cached {
+                progress.advance(len);
+                hash
+            } else if let Ok(hash) = digest(&item, false, &mut buf, progress) {
+                cache.put(&item.stamp, hash);
+                hash
+            } else {
+                progress.skip();
+                continue;
+            };
+            verified.entry(key).or_default().push(item);
+        }
+        results
+            .groups
+            .extend(verified.into_values().filter(|g| g.len() > 1));
+        progress.done.store(
+            start
+                .saturating_add(budget(len).saturating_mul(batch.len() as u64)),
+            Ordering::Relaxed,
+        );
     }
     // Recheck names after the last large read, not only when each file was hashed.
     for group in &mut results.groups {

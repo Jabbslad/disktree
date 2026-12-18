@@ -27,7 +27,10 @@ just the text filter. Hidden entries follow `H`. The worker uses the current
 scanner snapshot; refresh with `R` first if the directory has changed. It
 runs only on request. `Esc` cancels or closes the view. `r` repeats hashing
 against the available snapshot. Large model collections can require many
-GiB of disk reads. No hashes or file contents are saved.
+GiB of disk reads. Progress counts the planned comparison work (including
+work skipped by sampling or cache hits). Throughput counts bytes read from
+candidate files, not physical storage traffic. ETA is an estimate, especially
+when later candidates have different cache hit rates.
 
 The scan groups nonempty regular files by logical length. For candidates
 larger than 128 KiB it hashes the first and last 64 KiB before doing a full
@@ -41,6 +44,34 @@ mean that actual free space can differ substantially.
 Use left/right to switch groups, up/down to select a copy and `Enter` to
 reveal it. The list makes no assumption about which copy is the original.
 
+### Duplicate hash cache
+
+The duplicate scanner stores full SHA-256 digests and hashed metadata keys,
+not file names, paths, samples or contents. The Unix cache lives at
+`$XDG_CACHE_HOME/disktree-cli/duplicate-hashes` (normally
+`~/.cache/disktree-cli/duplicate-hashes`). It is separate from the directory
+scan cache: `--fresh` refreshes the filesystem scan, not these hashes. To
+start completely cold, remove this one cache file with DiskTree closed.
+Keep it private: a digest can reveal a match with known content.
+
+Keys incorporate the format version, device, inode, length, link count,
+mtime and ctime with nanosecond precision. Only regular single-link files
+qualify. Digest records have an 8 MiB payload cap (131,072 entries), a
+checksum and atomic private-file replacement. Corrupt or incompatible data
+is treated as a miss. Metadata reuse is an optimization, not a proof of
+content: a mixed cached/new size group can still read comparison samples.
+A scan only considers files present in its active directory snapshot.
+
+Run the isolated, synthetic benchmark with:
+
+```sh
+cargo test --locked --release -p disktree-cli --bin disktree-cli \
+  benchmark_duplicate_cache -- --ignored --nocapture
+```
+
+This times grouping and hashing only, excluding fixture creation, directory
+scanning, cache loading/saving, UI and pre-Trash verification.
+
 ## Move one item to Trash (Unix)
 
 In Explorer, table or duplicate results, `Delete` or uppercase `X` opens a
@@ -51,12 +82,22 @@ confirm. `Esc`, `n` or a blank `Enter` cancels. There is no bulk approval,
 permanent-delete fallback or option to skip the prompt. If the full path
 cannot be displayed, enlarge the terminal or cancel.
 
-DiskTree rechecks the target's identity, metadata and removal guards before
-submitting the move. A duplicate review also shows a separate verified copy
-and checks that its identity and metadata have not changed. The hash is not
-recomputed during confirmation. A successful move invalidates cached scan
-data and requests a root refresh. Use the desktop Trash to restore items.
-Moving to Trash may not free space until it is emptied separately.
+For a duplicate, DiskTree first opens both files and compares every byte
+without using the hash cache. `Esc` cancels this check. Only a successful
+comparison can open a fresh confirmation for that exact pair. Nothing is
+approved automatically. The normal Explorer action is a single-item move,
+not a claim that a duplicate exists.
+
+DiskTree rechecks target and survivor identities, metadata and parent
+directories on the worker just before backend handoff. This narrows but
+cannot eliminate races with other processes: desktop Trash tools operate
+on paths, and other writers can still change files or folder contents. Do
+not move items while another process is rewriting them. After handoff a
+move cannot be cancelled. The terminal UI requires `gio trash` or `trash-put`
+on Linux, or macOS Trash; it refuses the legacy XDG rename fallback.
+A successful move requests cache invalidation and a root refresh, retiring
+stale duplicate results. Press `r` to scan again. Use the desktop Trash to
+restore items. Trash may not free space until emptied separately.
 
 ## Storage insights
 

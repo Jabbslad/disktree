@@ -140,6 +140,7 @@ fn manual_refresh_finishes_without_a_second_background_finished_event() {
         path,
         arena: fixture().arena.unwrap(),
         scanned_at: 2,
+        stats: Some(disktree_scanner::ScanStats::default()),
         priority: Priority::Immediate,
     });
     assert_eq!(capture(&app).unwrap().scanned, 2);

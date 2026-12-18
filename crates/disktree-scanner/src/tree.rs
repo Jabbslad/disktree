@@ -613,6 +613,14 @@ impl TreeArena {
         self.dirs.len()
     }
 
+    /// A cached snapshot lacks walk counters but retains directory read errors.
+    pub(crate) fn unreadable_directories(&self) -> u64 {
+        self.dirs
+            .iter()
+            .filter(|dir| dir.flags().has(NodeFlags::READ_ERROR))
+            .count() as u64
+    }
+
     /// Number of leaf entries stored across packed leaf blocks.
     #[inline]
     pub const fn leaf_count(&self) -> usize {

@@ -224,6 +224,8 @@ impl App {
                 )
             {
                 anchor = self.selected_name();
+                self.cancel_pending_review();
+                self.duplicates.invalidate();
                 self.view.clear();
                 self.insights.invalidate();
                 self.pointer = pointer::Pointer::default();
@@ -277,9 +279,18 @@ impl App {
                 path,
                 arena: sub,
                 scanned_at,
+                stats,
                 ..
             } => {
                 self.updating_paths.remove(&path);
+                if let Some(stats) = stats {
+                    if path == self.root_path {
+                        self.stats = stats;
+                    } else {
+                        self.stats.errors =
+                            self.stats.errors.saturating_add(stats.errors);
+                    }
+                }
                 if self.active_scan_path.as_ref() == Some(&path) {
                     self.active_scan_path = None;
                 }
@@ -334,6 +345,9 @@ impl App {
                 self.fallback_reason = Some(reason);
             }
             ScanEvent::Error { message } => {
+                self.cancel_pending_review();
+                self.duplicates.invalidate();
+                self.insights.invalidate();
                 self.scan_failed = true;
                 self.updating_paths.clear();
                 self.active_scan_path = None;
@@ -444,7 +458,7 @@ impl App {
     /// Handle a single keystroke, returning an optional path to immediately
     /// prioritize in the scanner.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<PathBuf> {
-        if key.kind != KeyEventKind::Press {
+        if key.kind != KeyEventKind::Press || self.trash_running() {
             return None;
         }
 
