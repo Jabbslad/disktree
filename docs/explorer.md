@@ -20,6 +20,44 @@ Use `/` to filter, `s` to change sort order, `a` to toggle apparent size,
 `v` for the table, and `?` for more controls. Space marks paths; it does
 not delete anything.
 
+## Verified duplicates (Unix)
+
+Press `u` from Explorer or Insights to scan the entire current folder, not
+just the text filter. Hidden entries follow `H`. The worker uses the current
+scanner snapshot; refresh with `R` first if the directory has changed. It
+runs only on request. `Esc` cancels or closes the view. `r` repeats hashing
+against the available snapshot. Large model collections can require many
+GiB of disk reads. No hashes or file contents are saved.
+
+The scan groups nonempty regular files by logical length. For candidates
+larger than 128 KiB it hashes the first and last 64 KiB before doing a full
+SHA-256 pass on sample matches. Smaller candidates are hashed in full once.
+Only full hashes create groups. Symlinks, multiply linked files, duplicate
+inode identities, common Trash directories and unsafe or changed candidates
+are excluded. The extra content estimate is logical size times the number
+of extra copies. Sparse files, compression, reflinks and the Trash itself
+mean that actual free space can differ substantially.
+
+Use left/right to switch groups, up/down to select a copy and `Enter` to
+reveal it. The list makes no assumption about which copy is the original.
+
+## Move one item to Trash (Unix)
+
+In Explorer, table or duplicate results, `Delete` or uppercase `X` opens a
+review of **one selected item**, never the marked list. Review the full path.
+For a folder this is one move of the folder **with all contents**, including
+hidden and filtered entries. Type uppercase `TRASH` and press `Enter` to
+confirm. `Esc`, `n` or a blank `Enter` cancels. There is no bulk approval,
+permanent-delete fallback or option to skip the prompt. If the full path
+cannot be displayed, enlarge the terminal or cancel.
+
+DiskTree rechecks the target's identity, metadata and removal guards before
+submitting the move. A duplicate review also shows a separate verified copy
+and checks that its identity and metadata have not changed. The hash is not
+recomputed during confirmation. A successful move invalidates cached scan
+data and requests a root refresh. Use the desktop Trash to restore items.
+Moving to Trash may not free space until it is emptied separately.
+
 ## Storage insights
 
 Press `i` for the whole current folder, including descendants. The report

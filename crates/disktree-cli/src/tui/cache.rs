@@ -100,7 +100,7 @@ mod tests {
             None,
             None,
         );
-        app.arena = Some(arena);
+        app.arena = Some(arena.into());
         app
     }
 

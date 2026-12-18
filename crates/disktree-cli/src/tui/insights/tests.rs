@@ -106,7 +106,7 @@ fn insights_resizes_reveals_and_returns_to_explorer() {
         None,
         None,
     );
-    app.arena = Some(arena());
+    app.arena = Some(arena().into());
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     app.handle_key(key(KeyCode::Char('i')));
     assert_eq!(app.mode, InputMode::Insights);

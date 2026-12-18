@@ -105,8 +105,8 @@ pub(super) fn chrome(
     }
     let keys = if w >= 78 {
         concat!(
-            "Tab focus  Enter open  f map  i insights  d changes  ",
-            "t theme  / find  ?  q"
+            "Enter open  f map  i insights  d changes  ",
+            "u duplicates  Del trash  ?  q"
         )
     } else {
         "i insights  d changes  ?  q"

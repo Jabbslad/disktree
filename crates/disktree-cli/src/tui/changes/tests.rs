@@ -34,7 +34,7 @@ fn fixture() -> App {
         None,
         None,
     );
-    app.arena = Some(arena);
+    app.arena = Some(arena.into());
     app.revalidating = false;
     app.freshness = Some(Freshness::Live { scanned_at: 1 });
     app
@@ -138,7 +138,7 @@ fn manual_refresh_finishes_without_a_second_background_finished_event() {
     assert!(capture(&app).is_err());
     app.apply_event(ScanEvent::SubtreeRefreshed {
         path,
-        arena: std::sync::Arc::new(fixture().arena.unwrap()),
+        arena: fixture().arena.unwrap(),
         scanned_at: 2,
         priority: Priority::Immediate,
     });

@@ -204,7 +204,7 @@ mod tests {
             })
             .collect();
         tree.finish_building();
-        app.arena = Some(tree);
+        app.arena = Some(tree.into());
         (app, kids)
     }
 

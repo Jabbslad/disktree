@@ -6,6 +6,7 @@
 mod benchmark;
 mod cache;
 mod changes;
+mod duplicates;
 mod explorer;
 mod history;
 mod insights;
@@ -15,6 +16,7 @@ mod navigation;
 mod nested;
 mod pointer;
 mod theme;
+mod trash;
 mod widgets;
 
 #[derive(Default)]
@@ -93,6 +95,8 @@ pub enum InputMode {
     Normal,
     Filter,
     Insights,
+    Duplicates,
+    Trash,
     Changes,
     Help,
 }
@@ -107,7 +111,7 @@ pub enum ExitAction {
 /// Interactive application state (decoupled from terminal I/O for unit tests).
 pub struct App {
     pub root_path: PathBuf,
-    pub arena: Option<TreeArena>,
+    pub arena: Option<std::sync::Arc<TreeArena>>,
     /// Path of the currently viewed directory (tracked by path so live arena
     /// refreshes keep the user in the exact same directory!).
     pub current_path: PathBuf,
@@ -139,6 +143,8 @@ pub struct App {
     mosaic: mosaic::MosaicCache,
     history: history::History,
     insights: insights::Insights,
+    duplicates: duplicates::Duplicates,
+    trash: trash::Trash,
     changes: changes::Changes,
     scan_failed: bool,
     summaries: widgets::Summaries,
@@ -187,6 +193,8 @@ impl App {
             mosaic: mosaic::MosaicCache::default(),
             history: history::History::default(),
             insights: insights::Insights::default(),
+            duplicates: duplicates::Duplicates::default(),
+            trash: trash::Trash::default(),
             changes: changes::Changes::default(),
             scan_failed: false,
             summaries: widgets::Summaries::default(),
@@ -277,13 +285,14 @@ impl App {
                 }
                 if let Some(main_arena) = &mut self.arena {
                     if path == main_arena.root_path() {
-                        *main_arena = std::sync::Arc::unwrap_or_clone(sub);
+                        *main_arena = sub;
                         let settings = (
                             self.options.dedup_hardlinks,
                             self.options.include_hidden,
                         );
                         if main_arena.aggregated_state() != Some(settings) {
-                            main_arena.aggregate(settings.0, settings.1);
+                            std::sync::Arc::make_mut(main_arena)
+                                .aggregate(settings.0, settings.1);
                         }
                         self.scan_failed = false;
                         self.freshness = Some(Freshness::Live { scanned_at });
@@ -299,6 +308,8 @@ impl App {
                         if let Some(target_id) = main_arena
                             .find_relative(parts.iter().map(String::as_str))
                         {
+                            let main_arena =
+                                std::sync::Arc::make_mut(main_arena);
                             main_arena.replace_node_contents(target_id, &sub);
                             main_arena.aggregate(
                                 self.options.dedup_hardlinks,
@@ -309,7 +320,7 @@ impl App {
                         }
                     }
                 } else {
-                    self.arena = Some(std::sync::Arc::unwrap_or_clone(sub));
+                    self.arena = Some(sub);
                 }
                 self.status_message =
                     Some(format!("Refreshed {}", path.display()));
@@ -353,7 +364,7 @@ impl App {
         self.stats = snap.stats;
         self.storage_mode = snap.storage_mode;
         self.fallback_reason = snap.fallback_reason;
-        self.arena = Some(arena);
+        self.arena = Some(std::sync::Arc::new(arena));
     }
 
     /// Resolve `self.current_path` to its [`NodeId`] in the active arena.
@@ -444,6 +455,19 @@ impl App {
             return None;
         }
 
+        if key.code == KeyCode::Char('u')
+            && matches!(self.mode, InputMode::Normal | InputMode::Insights)
+        {
+            self.start_duplicates();
+            return None;
+        }
+        if matches!(key.code, KeyCode::Delete | KeyCode::Char('X'))
+            && matches!(self.mode, InputMode::Normal | InputMode::Duplicates)
+            && !self.duplicates.busy()
+        {
+            self.ask_trash();
+            return None;
+        }
         if key.code == KeyCode::Char('d')
             && matches!(self.mode, InputMode::Insights | InputMode::Normal)
         {
@@ -451,6 +475,11 @@ impl App {
             return None;
         }
         match self.mode {
+            InputMode::Duplicates => return self.duplicate_key(key.code),
+            InputMode::Trash => {
+                self.trash_key(key.code);
+                return None;
+            }
             InputMode::Changes => return self.changes_key(key.code),
             InputMode::Insights => return self.insight_key(key.code),
             InputMode::Help => {
@@ -589,6 +618,7 @@ impl App {
                 let selected = self.selected_name();
                 self.options.include_hidden = !self.options.include_hidden;
                 if let Some(arena) = &mut self.arena {
+                    let arena = std::sync::Arc::make_mut(arena);
                     arena.aggregate(
                         self.options.dedup_hardlinks,
                         self.options.include_hidden,
@@ -661,6 +691,14 @@ impl App {
     /// Render the current state to a Ratatui [`Frame`].
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         self.hits = Targets::default();
+        if self.mode == InputMode::Trash {
+            self.draw_trash(frame);
+            return;
+        }
+        if self.mode == InputMode::Duplicates {
+            self.draw_duplicates(frame);
+            return;
+        }
         if self.mode == InputMode::Changes {
             self.draw_changes(frame);
             return;
@@ -1042,7 +1080,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 22u16.min(area.height.saturating_sub(2));
+    let height = 24u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1051,6 +1089,8 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     };
     frame.render_widget(Clear, rect);
     let help = Paragraph::new(vec![
+        Line::from("  u                    Scan folder for duplicates"),
+        Line::from("  Del / X              Review ONE selection for Trash"),
         Line::from("  i                    Insights for the whole folder"),
         Line::from("  d                    Compare snapshots; s saves locally"),
         Line::from("  v                    Switch Explorer / table"),
@@ -1112,6 +1152,8 @@ pub fn run_tui(
             dirty |= app.apply_batch(
                 std::iter::from_fn(|| session.try_recv().ok()).take(128),
             );
+            dirty |= app.duplicates.poll();
+            dirty |= app.poll_trash(session);
             // Avoid sorting large directories again on idle polls or mouse motion.
             if dirty {
                 app.tick = app.tick.wrapping_add(1);
@@ -1308,7 +1350,7 @@ mod tests {
     #[test]
     fn large_maps_reveal_an_extra_level() {
         let mut app = sample_app();
-        let tree = app.arena.as_mut().unwrap();
+        let tree = std::sync::Arc::make_mut(app.arena.as_mut().unwrap());
         let dir = tree.find_relative(["stale_dir"]).unwrap();
         tree.add_child(
             dir,
