@@ -2,6 +2,21 @@
 //! freshness badges (`fresh` / `stale` / `updating`), and click/enter
 //! priority-interruptible revalidation.
 
+mod explorer;
+mod navigation;
+mod nested;
+mod pointer;
+mod theme;
+
+#[derive(Default)]
+struct Targets {
+    rows: Vec<(Rect, usize)>,
+    tiles: Vec<(Rect, usize)>,
+}
+
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, MouseButton, MouseEventKind,
+};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -101,6 +116,13 @@ pub struct App {
     pub selected: usize,
     pub exit: Option<ExitAction>,
     pub tick: usize,
+    split: bool,
+    hits: Targets,
+    palette: theme::Theme,
+    use_mint: bool,
+    fullscreen: bool,
+    map_focus: bool,
+    pointer: pointer::Pointer,
 }
 
 impl App {
@@ -132,6 +154,13 @@ impl App {
             selected: 0,
             exit: None,
             tick: 0,
+            split: true,
+            hits: Targets::default(),
+            palette: theme::Theme::load(),
+            use_mint: false,
+            fullscreen: false,
+            map_focus: false,
+            pointer: pointer::Pointer::default(),
         }
     }
 
@@ -356,6 +385,49 @@ impl App {
             KeyCode::Char('?') => {
                 self.mode = InputMode::Help;
             }
+            KeyCode::Char('v') => {
+                self.split = !self.split;
+                self.fullscreen = false;
+                self.map_focus = false;
+            }
+            KeyCode::Char('t') if self.split => {
+                self.use_mint = !self.use_mint;
+                self.palette = if self.use_mint {
+                    theme::Theme::mint()
+                } else {
+                    theme::Theme::load()
+                };
+            }
+            KeyCode::Char('f') if self.split => {
+                self.fullscreen = !self.fullscreen;
+                self.map_focus = self.fullscreen;
+            }
+            KeyCode::Tab
+                if self.split
+                    && !self.fullscreen
+                    && !self.hits.tiles.is_empty() =>
+            {
+                self.map_focus = !self.map_focus;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+                if self.map_focus =>
+            {
+                if let Some(next) = navigation::neighbor(
+                    &self.hits.tiles,
+                    self.selected,
+                    key.code,
+                ) {
+                    self.selected = next;
+                } else if !self
+                    .hits
+                    .tiles
+                    .iter()
+                    .any(|&(_, i)| i == self.selected)
+                    && let Some(&(_, first)) = self.hits.tiles.first()
+                {
+                    self.selected = first;
+                }
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 let len = self.visible_children().len();
                 if len > 0 && self.selected + 1 < len {
@@ -495,7 +567,20 @@ impl App {
     }
 
     /// Render the current state to a Ratatui [`Frame`].
-    pub fn draw(&self, frame: &mut Frame<'_>) {
+    pub fn draw(&mut self, frame: &mut Frame<'_>) {
+        self.hits = Targets::default();
+        if self.split {
+            if !self.fullscreen
+                && (frame.area().width < 78 || frame.area().height < 18)
+            {
+                self.map_focus = false;
+            }
+            self.hits = explorer::draw(self, frame);
+            if self.mode == InputMode::Help {
+                draw_help_overlay(frame, frame.area());
+            }
+            return;
+        }
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -849,7 +934,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 16u16.min(area.height.saturating_sub(4));
+    let height = 19u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -858,6 +943,11 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     };
     frame.render_widget(Clear, rect);
     let help = Paragraph::new(vec![
+        Line::from("  v                    Switch Explorer / table"),
+        Line::from("  Tab / arrows         Focus list or map / move spatially"),
+        Line::from("  f / t                Fullscreen map / Mint or Omarchy"),
+        Line::from("  Click / double-click Select / open; right-click goes up"),
+        Line::from("  Wheel / hover        Move selection / highlight"),
         Line::from("  j / k / Up / Down    Move selection"),
         Line::from("  Enter / l / Right    Descend (prioritizes stale dir)"),
         Line::from("  Backspace / h / Left Ascend to parent directory"),
@@ -892,7 +982,7 @@ pub fn run_tui(
 ) -> io::Result<Vec<PathBuf>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -905,13 +995,19 @@ pub fn run_tui(
     );
 
     let loop_res = (|| -> io::Result<()> {
+        let mut dirty = true;
         while app.exit.is_none() {
             // Drain all ready scanner events without blocking.
             while let Ok(ev) = session.try_recv() {
                 app.apply_event(ev);
+                dirty = true;
             }
-            app.tick = app.tick.wrapping_add(1);
-            terminal.draw(|frame| app.draw(frame))?;
+            // Avoid sorting large directories again on idle polls or mouse motion.
+            if dirty {
+                app.tick = app.tick.wrapping_add(1);
+                terminal.draw(|frame| app.draw(frame))?;
+                dirty = false;
+            }
 
             let poll_ms = if app.revalidating || !app.updating_paths.is_empty()
             {
@@ -919,11 +1015,28 @@ pub fn run_tui(
             } else {
                 120
             };
-            if event::poll(Duration::from_millis(poll_ms))?
-                && let Event::Key(key) = event::read()?
-                && let Some(prio_path) = app.handle_key(key)
-            {
-                let _ = session.prioritize(&prio_path);
+            if event::poll(Duration::from_millis(poll_ms))? {
+                let key = match event::read()? {
+                    Event::Resize(..) => {
+                        dirty = true;
+                        continue;
+                    }
+                    Event::Key(key) => {
+                        app.pointer = pointer::Pointer::default();
+                        key
+                    }
+                    Event::Mouse(mouse) if app.mode == InputMode::Normal => {
+                        let Some(code) = app.mouse(mouse, &mut dirty) else {
+                            continue;
+                        };
+                        KeyEvent::new(code, KeyModifiers::NONE)
+                    }
+                    _ => continue,
+                };
+                dirty = true;
+                if let Some(prio_path) = app.handle_key(key) {
+                    let _ = session.prioritize(&prio_path);
+                }
             }
         }
         Ok(())
@@ -931,7 +1044,11 @@ pub fn run_tui(
 
     session.cancel();
     let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+    let _ = execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
     let _ = terminal.show_cursor();
 
     loop_res?;
@@ -1014,6 +1131,100 @@ mod tests {
             fallback_reason: None,
         }));
         app
+    }
+
+    #[test]
+    fn mosaic_has_no_gutters_or_background_coloured_children() {
+        let mut app = sample_app();
+        app.palette = theme::Theme::mint();
+        app.options.include_hidden = true;
+        let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        for fullscreen in [false, true] {
+            app.fullscreen = fullscreen;
+            term.draw(|f| app.draw(f)).unwrap();
+            let buf = term.backend().buffer();
+            let (left, bottom) = if fullscreen { (2, 31) } else { (49, 24) };
+            for y in 6..bottom {
+                for x in left..118 {
+                    assert_ne!(
+                        buf[(x, y)].bg,
+                        app.palette.bg,
+                        "gap at {x},{y}"
+                    );
+                    assert_eq!(
+                        app.hits
+                            .tiles
+                            .iter()
+                            .filter(|(r, _)| r.contains((x, y).into()))
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fullscreen_and_mouse_keep_the_selected_directory() {
+        let mut app = sample_app();
+        let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        term.draw(|f| app.draw(f)).unwrap();
+        app.handle_key(key(KeyCode::Tab));
+        assert!(app.map_focus);
+        app.handle_key(key(KeyCode::Char('f')));
+        term.draw(|f| app.draw(f)).unwrap();
+        assert!(app.hits.rows.is_empty());
+        let (r, index) = app.hits.tiles[0];
+        let mouse = |kind| event::MouseEvent {
+            kind,
+            column: r.x,
+            row: r.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let mut dirty = false;
+        app.mouse(mouse(MouseEventKind::Moved), &mut dirty);
+        assert_eq!(app.pointer.hover, Some(index));
+        assert!(dirty);
+        let click = mouse(MouseEventKind::Down(MouseButton::Left));
+        assert_eq!(app.mouse(click, &mut dirty), None);
+        assert_eq!(app.selected, index);
+        assert_eq!(app.mouse(click, &mut dirty), Some(KeyCode::Enter));
+        assert_eq!(
+            app.mouse(
+                mouse(MouseEventKind::Down(MouseButton::Right)),
+                &mut dirty
+            ),
+            Some(KeyCode::Backspace)
+        );
+        app.handle_key(key(KeyCode::Char('f')));
+        term.draw(|f| app.draw(f)).unwrap();
+        assert!(!app.hits.rows.is_empty());
+        assert_eq!(app.selected, index);
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(app.palette.bg, theme::Theme::mint().bg);
+    }
+
+    #[test]
+    fn explorer_tiles_track_rows_and_resize() {
+        let mut app = sample_app();
+        for (w, h) in [(120, 34), (78, 18), (60, 16), (32, 10), (18, 5)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| app.draw(f)).unwrap();
+            let count = app
+                .hits
+                .rows
+                .iter()
+                .chain(&app.hits.tiles)
+                .filter(|(_, i)| *i == 0)
+                .count();
+            assert_eq!(count, if w >= 78 { 2 } else { usize::from(w >= 32) });
+            for (r, _) in app.hits.rows.iter().chain(&app.hits.tiles) {
+                assert!(r.right() <= w && r.bottom() <= h);
+            }
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert!(!app.split);
     }
 
     #[test]
