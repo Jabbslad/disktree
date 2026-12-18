@@ -2,6 +2,7 @@
 //! freshness badges (`fresh` / `stale` / `updating`), and click/enter
 //! priority-interruptible revalidation.
 
+mod advisor;
 #[cfg(test)]
 mod benchmark;
 mod cache;
@@ -95,6 +96,7 @@ pub enum InputMode {
     Normal,
     Filter,
     Insights,
+    Advisor,
     Duplicates,
     Trash,
     Changes,
@@ -143,6 +145,7 @@ pub struct App {
     mosaic: mosaic::MosaicCache,
     history: history::History,
     insights: insights::Insights,
+    advisor: advisor::Advisor,
     duplicates: duplicates::Duplicates,
     trash: trash::Trash,
     changes: changes::Changes,
@@ -193,6 +196,7 @@ impl App {
             mosaic: mosaic::MosaicCache::default(),
             history: history::History::default(),
             insights: insights::Insights::default(),
+            advisor: advisor::Advisor::default(),
             duplicates: duplicates::Duplicates::default(),
             trash: trash::Trash::default(),
             changes: changes::Changes::default(),
@@ -227,6 +231,7 @@ impl App {
                 self.cancel_pending_review();
                 self.duplicates.invalidate();
                 self.view.clear();
+                self.advisor.invalidate();
                 self.insights.invalidate();
                 self.pointer = pointer::Pointer::default();
                 changed = true;
@@ -348,6 +353,7 @@ impl App {
                 self.cancel_pending_review();
                 self.duplicates.invalidate();
                 self.insights.invalidate();
+                self.advisor.invalidate();
                 self.scan_failed = true;
                 self.updating_paths.clear();
                 self.active_scan_path = None;
@@ -469,6 +475,12 @@ impl App {
             return None;
         }
 
+        if key.code == KeyCode::Char('c')
+            && matches!(self.mode, InputMode::Normal | InputMode::Insights)
+        {
+            self.start_advisor();
+            return None;
+        }
         if key.code == KeyCode::Char('u')
             && matches!(self.mode, InputMode::Normal | InputMode::Insights)
         {
@@ -489,6 +501,7 @@ impl App {
             return None;
         }
         match self.mode {
+            InputMode::Advisor => return self.advisor_key(key.code),
             InputMode::Duplicates => return self.duplicate_key(key.code),
             InputMode::Trash => {
                 self.trash_key(key.code);
@@ -705,6 +718,10 @@ impl App {
     /// Render the current state to a Ratatui [`Frame`].
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         self.hits = Targets::default();
+        if self.mode == InputMode::Advisor {
+            self.draw_advisor(frame);
+            return;
+        }
         if self.mode == InputMode::Trash {
             self.draw_trash(frame);
             return;
@@ -1094,7 +1111,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 24u16.min(area.height.saturating_sub(2));
+    let height = 25u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1103,6 +1120,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     };
     frame.render_widget(Clear, rect);
     let help = Paragraph::new(vec![
+        Line::from("  c                    Cleanup Advisor · read-only"),
         Line::from("  u                    Scan folder for duplicates"),
         Line::from("  Del / X              Review ONE selection for Trash"),
         Line::from("  i                    Insights for the whole folder"),
@@ -1167,6 +1185,7 @@ pub fn run_tui(
                 std::iter::from_fn(|| session.try_recv().ok()).take(128),
             );
             dirty |= app.duplicates.poll();
+            dirty |= app.advisor.poll();
             dirty |= app.poll_trash(session);
             // Avoid sorting large directories again on idle polls or mouse motion.
             if dirty {

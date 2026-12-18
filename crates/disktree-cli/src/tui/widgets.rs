@@ -105,11 +105,11 @@ pub(super) fn chrome(
     }
     let keys = if w >= 78 {
         concat!(
-            "Enter open  f map  i insights  d changes  ",
+            "f map  i insights  c advisor  d changes  ",
             "u duplicates  Del trash  ?  q"
         )
     } else {
-        "i insights  d changes  ?  q"
+        "i insights  c advisor  ?  q"
     };
     text(buf, 2, h - 1, w - 2, keys, palette.mint);
     let summary;

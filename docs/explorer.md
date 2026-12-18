@@ -20,6 +20,36 @@ Use `/` to filter, `s` to change sort order, `a` to toggle apparent size,
 `v` for the table, and `?` for more controls. Space marks paths; it does
 not delete anything.
 
+## Cleanup Advisor
+
+Press `c` in Explorer or Insights to review the current folder recursively.
+A cancellable worker reads the scanner's metadata snapshot, ignoring the
+name filter but respecting hidden entries and the selected byte metric.
+`r` recomputes suggestions from the snapshot; use `R` in Explorer first to
+refresh the underlying scan. No files are read for hashing unless you press
+`u` to start the separate duplicate check.
+
+- Left/right or `Tab`: cycle categories. Up/down or `j`/`k`: select an item.
+- `Enter`: reveal the item in Explorer, clearing the current filter. `Esc`
+  or `c`: return to the previous view. The advisor does not mark, delete,
+  execute cleanup commands or approve any removals.
+- `u`: check duplicates. `Esc` returns to the advisor. A completed scan's
+  logical excess is displayed separately because it may overlap other items.
+
+Rules include package and app cache folders, build output, installed
+project dependencies, shared Hugging Face and Ollama stores and Trash.
+For example `target` needs a sibling `Cargo.toml`, `node_modules` needs a
+sibling `package.json`, and `.venv` needs its own `pyvenv.cfg`. Temporary
+files, ComfyUI previews and partial downloads need at least 7 days since
+modification, Downloads files 30 days, and other large files 180 days and
+at least 1 GiB logical size. Unknown or future dates never qualify by age.
+
+Each matched folder is counted once, without separately ranking descendants.
+Each category and the overall ranking show the largest 64 matches; counts
+and totals include all matches. These are review candidates, **not projected
+savings**. Age does not prove disuse. Shared stores and project environments
+can contain active data: use the appropriate manager to inspect them.
+
 ## Verified duplicates (Unix)
 
 Press `u` from Explorer or Insights to scan the entire current folder, not

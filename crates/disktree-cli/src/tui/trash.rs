@@ -336,6 +336,7 @@ impl App {
                     self.marks.retain(|marked| !marked.starts_with(&path));
                     self.duplicates.removed(&path);
                     self.insights.invalidate();
+                    self.advisor.invalidate();
                     self.space =
                         disktree_scanner::space_info(&self.root_path).ok();
                     let cache_error = session

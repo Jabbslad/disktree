@@ -19,7 +19,8 @@ pub(super) struct Duplicates {
     group: usize,
     row: usize,
     pub(super) note: String,
-    from_insights: bool,
+    previous: InputMode,
+    finished: bool,
 }
 impl Duplicates {
     pub(super) fn invalidate(&mut self) {
@@ -28,6 +29,7 @@ impl Duplicates {
             || !self.note.is_empty()
         {
             self.job = None;
+            self.finished = false;
             self.report = Results::default();
             self.group = 0;
             self.row = 0;
@@ -44,6 +46,7 @@ impl Duplicates {
         match job.rx.try_recv() {
             Ok(report) => {
                 self.report = report;
+                self.finished = true;
                 self.note = format!(
                     "{} read · {} hash hits · {} skipped · {}",
                     human_bytes(job.progress.bytes.load(Ordering::Relaxed)),
@@ -85,12 +88,14 @@ impl Duplicates {
 }
 impl App {
     pub(super) fn start_duplicates(&mut self) {
-        let from_insights = self.mode == InputMode::Insights
-            || (self.mode == InputMode::Duplicates
-                && self.duplicates.from_insights);
+        let previous = if self.mode == InputMode::Duplicates {
+            self.duplicates.previous
+        } else {
+            self.mode
+        };
         self.mode = InputMode::Duplicates;
         self.duplicates = Duplicates {
-            from_insights,
+            previous,
             ..Duplicates::default()
         };
         if !cfg!(unix) {
@@ -139,11 +144,13 @@ impl App {
         let groups = &panel.report.groups;
         match code {
             KeyCode::Esc | KeyCode::Char('u' | 'q') => {
-                self.mode = if panel.from_insights {
-                    InputMode::Insights
-                } else {
-                    InputMode::Normal
-                };
+                self.mode = panel.previous;
+                if self.mode == InputMode::Advisor && panel.finished {
+                    self.advisor.duplicates = Some((
+                        panel.report.groups.len(),
+                        panel.report.excess(),
+                    ));
+                }
                 self.duplicates = Duplicates::default();
             }
             _ if panel.busy() => {}
@@ -176,6 +183,7 @@ impl App {
                     self.filter_text.clear();
                     self.restore_selection(path.file_name()?.to_str());
                     self.duplicates = Duplicates::default();
+                    self.advisor = super::advisor::Advisor::default();
                     self.mode = InputMode::Normal;
                     self.split = true;
                     self.fullscreen = false;
