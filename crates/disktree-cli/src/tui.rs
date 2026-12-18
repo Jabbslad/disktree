@@ -851,7 +851,7 @@ impl App {
 
         let title = Line::from(vec![
             Span::styled(
-                " disktree-cli ",
+                " DiskTree TUI ",
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::Cyan)
@@ -1184,7 +1184,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     .block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" disktree-cli keys ")
+            .title(" DiskTree TUI keys ")
             .style(Style::default().bg(Color::Black)),
     );
     frame.render_widget(help, rect);
@@ -1560,7 +1560,7 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect();
-        assert!(rendered.contains("disktree-cli"));
+        assert!(rendered.contains("DiskTree TUI"));
         assert!(rendered.contains("stale_dir/"));
 
         // Pressing Enter on `stale_dir` descends AND returns it for immediate

@@ -73,7 +73,7 @@ pub(super) fn chrome(
     } else {
         "◆ Explorer"
     };
-    text(buf, 2, 0, 13, "disktree-cli", palette.mint);
+    text(buf, 2, 0, 13, "DiskTree TUI", palette.mint);
     let hits = breadcrumbs(
         buf,
         Rect::new(16, 0, w - 30, 1),

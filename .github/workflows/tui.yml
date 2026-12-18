@@ -1,0 +1,81 @@
+name: DiskTree TUI
+
+on:
+  push:
+    branches: [tui]
+    tags: ['tui-v*']
+  pull_request:
+    branches: [tui]
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Prepare a private draft prerelease for the current TUI version
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: '1.97.0'
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - name: Check terminal packages
+        run: |
+          cargo fmt --all -- --check
+          packages=(-p dtree -p disktree-cli -p disktree-core -p disktree-scanner)
+          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+          cargo test --locked "${packages[@]}"
+      - name: Build and verify Linux archives
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          scripts/package-tui.sh
+          scripts/check-tui-packages.sh
+      - id: version
+        run: |
+          python3 -c 'import tomllib; print("version=" + tomllib.load(open("crates/dtree/Cargo.toml", "rb"))["package"]["version"])' >> "$GITHUB_OUTPUT"
+      - name: Stage checked packages for the draft job
+        if: github.ref_type == 'tag' || (inputs.draft && github.ref == 'refs/heads/tui')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tui-linux
+          path: target/tui-release/${{ steps.version.outputs.version }}/
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    needs: check
+    if: github.repository == 'Jabbslad/disktree' && (github.ref_type == 'tag' || (inputs.draft && github.ref == 'refs/heads/tui'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tui-linux
+          path: dist
+      - name: Prepare for manual review (never publish)
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "tui-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --prerelease --title "DiskTree TUI $VERSION — Linux beta" --generate-notes \
+            "dtree-$VERSION-linux-x86_64.tar.gz" "dtree-$VERSION-linux-aarch64.tar.gz" SHA256SUMS

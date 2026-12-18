@@ -3,8 +3,8 @@
 Build and run the terminal application without the desktop front end:
 
 ```sh
-cargo build --locked --release -p disktree-cli
-./target/release/disktree-cli ~
+cargo build --locked --release -p dtree
+./target/release/dtree ~
 ```
 
 Explorer opens in split view on terminals at least 78 columns by 18 rows.
@@ -128,7 +128,7 @@ A scan only considers files present in its active directory snapshot.
 Run the isolated, synthetic benchmark with:
 
 ```sh
-cargo test --locked --release -p disktree-cli --bin disktree-cli \
+cargo test --locked --release -p disktree-cli --lib \
   benchmark_duplicate_cache -- --ignored --nocapture
 ```
 
@@ -222,7 +222,7 @@ or scheduled task is installed.
 ## Reproducing the warm redraw benchmark
 
 ```sh
-cargo test --locked --release -p disktree-cli --bin disktree-cli \
+cargo test --locked --release -p disktree-cli --lib \
   benchmark_explorer -- --ignored --nocapture
 ```
 

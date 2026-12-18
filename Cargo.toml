@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/disktree-app",
     "crates/disktree-cli",
+    "crates/dtree",
     "crates/disktree-core",
     "crates/disktree-scanner",
     "xtask",

@@ -1,618 +1,109 @@
-# disktree
+# DiskTree TUI
 
-![disktree: a home directory as a treemap, coloured by kind of data, with reclaimable space hatched and the selection, findings and free space in the side panel](assets/screenshot.png)
+**Find what fills your disk, see what changed, and review what to keep — from a terminal.**
 
-Find what is filling a disk, mark what should go, and remove it — with the
-volume's free space in view the whole time.
+`dtree` pairs a directory list with a keyboard- and mouse-driven treemap. It works in a local terminal, over SSH and inside tmux. No desktop session or graphics protocol is required to explore a disk.
 
-disktree is a treemap for Omarchy. It starts by scanning your home directory;
-the location picker switches to another folder, volume or SSH source.
-It draws every directory as a nested mosaic sized by its disk usage,
-and lets you walk into it with the keyboard or the mouse. Mark as much as you
-like; nothing happens until you review the list and commit, and the permanent
-path always asks first.
+![DiskTree TUI showing a directory list and nested treemap](assets/tui/explorer.png)
 
-Built with [GPUI](https://gpui-kit.com/) through
-[gpui-omarchy](https://github.com/huacnlee/gpui-omarchy), so it follows your
-Omarchy theme and font, and behaves like the rest of the desktop.
+[Install](#install) · [Controls](#controls) · [Safety](#before-moving-anything-to-trash) · [User guide](docs/explorer.md) · [Upstream desktop app](https://github.com/Jabbslad/disktree/blob/tui/README.upstream.md)
+
+This is an independently maintained terminal-focused fork of [Tobi Lütke's DiskTree](https://github.com/tobi/disktree). The original project provides the scanner, disk accounting, treemap algorithm, removal safeguards and original terminal interface. This fork develops the interactive **Soft Mosaic** view, analysis tools and preferences on `tui`. It is not an official upstream release.
 
 ## Install
 
-Download `disktree-*-x86_64-linux.tar.gz` (`aarch64-linux` on ARM) from the
-[latest release](https://github.com/tobi/disktree/releases/latest), unpack
-it, and run `./install.sh` inside (or just copy `disktree` onto your
-`PATH`). Or build it:
+### Linux binaries
 
-```sh
-git clone https://github.com/tobi/disktree
-cd disktree
-make install
+The first beta targets **x86-64** and **ARM64** Linux. When published, the static archives and `SHA256SUMS` will appear under [Releases](https://github.com/Jabbslad/disktree/releases). Until then, build from source below.
+
+Download the archive for your architecture and `SHA256SUMS` into the same empty directory. From that directory:
+
+```bash
+version=0.1.0
+name="dtree-$version-linux-$(uname -m)"
+awk -v file="$name.tar.gz" '$2 == file { print }' SHA256SUMS | sha256sum --check - &&
+  tar -xzf "$name.tar.gz" &&
+  install -Dm755 "$name/dtree" "$HOME/.local/bin/dtree"
 ```
 
-`make install` builds a release binary and puts three things under `~/.local`
-(no root needed):
+Ensure `~/.local/bin` is on your `PATH`. `dtree --version` should print `dtree 0.1.0`. For Trash operations, install `gio` (GLib) or `trash-put` (trash-cli). Browsing and analysis work without either.
 
-- `~/.local/bin/disktree`
-- a desktop entry, so disktree is in the launcher and in a file manager's
-  **Open with** for a directory (it adds a handler; it never becomes the
-  default)
-- an icon
+### From source
 
-`sudo make install PREFIX=/usr/local` installs system-wide; `make uninstall`
-removes exactly what was installed.
+Use Rust 1.97 or later. This builds just the terminal application, not the GPUI desktop app:
 
-On Arch, including Omarchy, disktree is in the AUR:
-[`disktree`](https://aur.archlinux.org/packages/disktree) builds each release
-from source, and
-[`disktree-bin`](https://aur.archlinux.org/packages/disktree-bin) installs
-the release binary:
-
-```sh
-yay -S disktree-bin
+```bash
+cargo install --locked --git https://github.com/Jabbslad/disktree --branch tui dtree
 ```
 
-If another installed version wins on `PATH`, the installer warns which one.
-Run `export PATH="$HOME/.local/bin:$PATH"` and add that setting to your shell
-configuration so the locally installed build takes precedence.
+Or, from a checkout of `tui`, run `cargo install --locked --path crates/dtree`. Cargo installs to `~/.cargo/bin` by default. The `dtree` package has its own version; it does not replace the original `disktree` desktop command or `disktree-cli` SSH helper.
 
-For Linux builds with embedded SSH helpers, also install the two Rust
-standard-library targets (no external C cross-compiler is needed):
+## First run
 
-```sh
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+```bash
+dtree                 # current directory
+dtree ~               # home directory
+dtree --fresh ~/Downloads
+dtree -a ~/models     # apparent rather than allocated sizes
+dtree --json .        # structured output for scripts
 ```
 
-You need Rust 1.97 or newer and a Wayland or X11 session with a GPU that GPUI
-can drive (Vulkan). Distributions often package an older Rust;
-[rustup](https://rustup.rs) installs a current one. The repo pins 1.97 in
-`rust-toolchain.toml`, so with rustup the right toolchain is fetched on the
-first build even if `rustup default` points at something older.
+Start with a folder you know. Larger rectangles mean more storage. Press `Tab` to focus the map, use the arrows to select a tile, then `Enter` to open it. `h` goes up one level. Press `Ctrl+P` to search commands or `?` for help.
 
-### macOS
+![Searchable command palette](assets/tui/commands.png)
 
-On APFS, the disk meter shows available capacity including space macOS
-can purge. The breakdown shows how many bytes are free now. Cache storage
-uses the same estimate when raw free space falls below its headroom
-threshold. The removal summary measures the change in raw free blocks on
-the scanned volume.
+## Controls
 
-Download `disktree-*-aarch64-macos.zip` (`x86_64-macos` for an Intel Mac)
-from the [latest release](https://github.com/tobi/disktree/releases/latest),
-unzip it, and drag `disktree.app` into Applications. macOS 11 or newer.
-
-A release that was not signed and notarized is stopped by Gatekeeper: macOS
-says it "is damaged and can't be opened" or "cannot be verified". The app is
-fine; the browser marked the download as quarantined. Clear the mark once:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/disktree.app
-```
-
-(Or open it once, then choose **Open Anyway** in System Settings › Privacy &
-Security.)
-
-Or build it, with Rust 1.97 or newer and Xcode or its Command Line Tools.
-macOS does not come with Rust; install it with [rustup](https://rustup.rs).
-
-```sh
-make install     # ~/Applications/disktree.app, and ~/.local/bin/disktree
-make uninstall
-```
-
-To see everything, give disktree **Full Disk Access** in System Settings ›
-Privacy & Security (the panel offers a button when it is missing), then
-reopen it. Without it macOS hides Mail, Messages, Safari, other apps' data
-and the Trash, and disktree counts them as unreadable. Started from a
-terminal, it is the terminal that needs the access. macOS also asks once
-each for Desktop, Documents and Downloads.
-
-What is different from Linux:
-
-- **Free space** is what `df` reports. Finder's figure is larger: it counts
-  purgeable space (caches and local snapshots macOS will clear on its own).
-- **Cloned files** (copies APFS shares blocks between, as Finder's Duplicate
-  makes) are each counted in full, so a total can exceed what deleting them
-  frees.
-- **Time Machine's local snapshots** are not files and do not appear; they
-  are part of the gap between the scan and the disk's used space.
-- **Cloud-only folders** (iCloud Drive, Dropbox and the like, evicted to the
-  server) are not opened, so a scan never downloads them.
-
-To sign and notarize a build for others, with a Developer ID certificate in
-the keychain and credentials saved by `xcrun notarytool store-credentials`:
-
-```sh
-NOTARY_PROFILE=<profile> cargo xtask bundle \
-  --sign "Developer ID Application: Name (TEAMID)" --notarize
-```
-
-### Windows
-
-On Windows 10 or 11, download `disktree-*-x86_64-windows-setup.exe`
-(`aarch64-windows` on ARM, Windows 11) from the same release and run it. It
-installs for you alone, with no administrator prompt, unless you choose all
-users on its first page; it adds disktree to the Start menu and the desktop,
-and to **Settings > Apps** to uninstall. A newer setup upgrades in place.
-
-The setup is not signed, so SmartScreen says "Windows protected your PC";
-choose **More info**, then **Run anyway**.
-
-To skip installing, download `disktree-*-x86_64-windows.zip` instead, unpack
-it anywhere and run `disktree.exe`. Or build it with Rust 1.97 or newer, from
-[rustup](https://rustup.rs), and the MSVC toolchain (Visual Studio Build
-Tools, C++ workload):
-
-```powershell
-git clone https://github.com/tobi/disktree
-cd disktree
-cargo build --release    # target\release\disktree.exe
-```
-
-See [On Windows](#on-windows) for what differs there.
-
-## Use
-
-```sh
-disktree            # choose a local/SSH source and root
-disktree ~          # explicitly scan home
-disktree --disk     # the whole disk it lives on
-disktree ~/src      # or any directory
-disktree --help     # options: apparent size, follow links, skip hidden, …
-```
-
-### Servers over SSH (read-only)
-
-```sh
-disktree ssh dev                 # connect and choose a remote root
-disktree ssh user@server /var    # an explicit remote path
-disktree ssh dev --disk          # the disk containing the remote home
-disktree ssh dev -a /srv         # apparent size instead of allocated blocks
-```
-
-Linux builds made with `make build` / `cargo xtask portable` include static
-**x86-64 and ARM64 Linux scanners appended to the executable**. SSH detects
-the server's OS/CPU and uploads the matching scanner only when its checked
-cache is missing or damaged. The cache is private and content-addressed under
-`~/.cache/disktree/ssh/<sha256>/` (or the server's `XDG_CACHE_HOME`).
-Uploads are checksum-verified and atomically installed; there is no sudo,
-system-package change or dependency on the server's glibc version.
-
-This uses stable Rust's musl targets rather than Cosmopolitan: the existing
-Rust/rayon/rustix scanner has no supported stable Cosmopolitan target. These
-are Linux binaries, not a single executable for every OS; ARM64 is built and
-ELF-validated, while x86-64 was also executed against a real server.
-
-You can extract a helper without opening a window, or test the entire
-SSH/deployment/scan path headlessly:
-
-```sh
-disktree extract-scanner x86_64 ./disktree-scan
-disktree extract-scanner aarch64 ./disktree-scan-arm64
-disktree ssh dev --check /var/log
-```
-
-The appended manifest stores architecture, byte ranges and SHA-256 hashes.
-Do not run `strip` after packaging: it discards the trailer. The Linux release
-pipeline strips first, embeds last, and ships that single file. Appending to
-signed macOS/Windows executables needs platform-specific signature handling;
-those builds do not yet embed helpers.
-
-For a development or non-Linux desktop build without the trailer, install
-the small **disktree-scan** helper on the server first:
-
-```sh
-# On the server, inside the checkout:
-make install-scan               # ~/.local/bin/disktree-scan; no GUI deps
-# Or:
-cargo install --path crates/disktree-scan --locked
-```
-
-The helper can be on the server's **non-interactive SSH PATH** or at
-`~/.local/bin/disktree-scan` (the default install location); disktree tries
-both. A binary copied from another machine must match the server's OS,
-architecture and runtime. The manually built native helper may need the
-server's libc; the embedded Linux helpers are static. Disktree never runs
-sudo or changes the server's configuration.
-SSH keeps your normal authentication settings. When launched from a
-terminal, it can ask for a password or key passphrase there; GUI launches
-need key/agent access or a working SSH askpass helper. Connect once with
-`ssh dev` to verify access and accept its host key.
-
-The protocol also supports lightweight root discovery, separate from a scan:
-it reads the target's mount namespace without walking or probing the listed
-paths. Same-device mounts remain distinct choices; capacity is unknown
-until a root is explicitly selected. Discovery requests omit scan fields,
-so outdated helpers reject them instead of silently scanning their home.
-
-The Linux/macOS helper streams a depth-first walk directly to stdout. It
-never constructs a tree or retains a directory's children: memory scales
-with open ancestors, not file count. Deep directories are not rejected
-at an arbitrary depth; filesystem errors are reported as unreadable.
-Hardlink identities are sent to the desktop, which uses the local scanner's
-compact identity index to count each inode once. The helper keeps no
-per-file identity table in negotiated desktop-de-duplication mode; links
-outside the chosen root cannot fill one. Older clients retain bounded
-helper-side accounting for wire compatibility. A resource limit fails
-explicitly instead of returning a partial tree. Symlinks are not followed,
-and every nested mount is skipped, even a bind mount or same-device
-subvolume. Select those as separate roots.
-
-While indexing, a quiet sidebar shows live files, directories, measured
-bytes, read errors and elapsed time. Counters and paths use monospace type
-in fixed lanes; changing values do not re-center or reflow the screen.
-Narrow windows use a compact progress footer instead.
-
-Ordinary local walks and current SSH helpers paint a **live top-level
-overview** before the full tree arrives. These are measured contributions,
-not complete directory sizes. Updates are limited to once a second, in
-arrival order, with at most 128 named buckets plus an overflow bucket. The
-preview is kept separate from the real tree: it cannot be navigated,
-marked or removed. On completion the full, actionable treemap replaces it;
-on error or cancellation the preview is discarded. The Windows file-table
-fast path still waits for its complete tree. Remote scans also show a
-sampled recent directory and connection / helper setup / indexing / treemap
-stages. Progress uses a single replaceable snapshot, not a growing event
-queue; path updates are throttled to five per second. There is no guessed
-percentage: the total is unknown until the walk finishes. Older helpers
-still provide counters from their streamed records, without path samples.
-
-One compressed SSH connection carries a bounded JSON request on stdin and
-compact postorder records on stdout. The client keeps stdin open so the
-helper exits on disconnect, including while scanning or blocked on output.
-Linux helpers also enforce a 1 GiB address-space ceiling, disable core dumps,
-and stop after five minutes. File contents never cross the connection and
-paths are never interpolated into remote shell commands. Only the desktop
-retains the complete tree for offline navigation; its memory still scales
-with entry count. The native Windows helper currently retains the original
-tree-building scan path.
-
-Remote mode is **export-only**. Mark with Space, open review with `c`, then:
-
-- **Copy as prompt** (`a`): includes the SSH host, remote OS, scan root,
-  selected paths, sizes and cleanup precautions. It requires verifying the
-  actual scanned hostname and machine ID before any destructive operation,
-  and stopping if either check fails or cannot be performed.
-- **Save list…** (`s`): remote paths, one per line, saved locally.
-- **Copy delete script** (`y`), or **Save delete script…** (`e`): a
-  GNU/Linux shell script, copied to the clipboard or saved locally.
-  Running it without arguments only previews the selection. After reviewing
-  it, `sh disktree-delete.sh --delete` connects to the named SSH host and
-  runs the exported commands there, never against the local paths.
-
-There are no trash/delete buttons or removal-mode choices in remote review.
-Deletion shortcuts and removal entry points are disabled too. Git inspection,
-local folder selection and file-manager reveal are disabled so remote names
-cannot accidentally act on this computer. Free space is sampled when the
-scan starts, **not live**; press `r` to refresh.
-
-Before deleting, scripts compare the server's actual kernel hostname and
-machine ID against the identity captured in the scan—not the SSH alias.
-Missing identity or any mismatch aborts. The check runs on the SSH target,
-not the computer launching the wrapper. Pasting the script previews it by
-default and runs in a subshell, so its exit cannot close your terminal.
-
-Exports are not an automatic cleanup recommendation. Scripts refuse system
-paths, the scan root, home or its ancestors, symlinked/changed canonical paths,
-and paths containing mount points. Control-character names are omitted.
-These checks do not eliminate filesystem races or tell you whether git work
-is backed up; review the script and prefer a tool's own cleanup command for
-tool-owned data. The remote helper itself has no delete operation.
-
-### The screen
-
-- **Top:** the trail from `/`, then what is measured — **Size**, **Files** or
-  **Age**, **Hidden files**, **Apparent size**, and the depth drawn. Click
-  the empty space beside the trail, or press `ctrl l`, and the trail becomes
-  a text field holding the path: copy it, or type or paste another and press
-  Enter to go there. In the
-  tree a crumb goes there, and its ▾ lists its siblings, largest first with
-  their share and size, to jump sideways (arrows and Enter work too). Above
-  the scanned root a crumb is dimmer, and clicking it widens the scan to
-  there (see below).
-- **Under it:** the scan totals, **Refresh**, the filter when one is typed,
-  and the legend. Refresh rescans the whole scanned root in the background,
-  keeps the previous view visible, and updates marks when the scan lands.
-- **Mosaic:** colour is the *kind* of data — code, agent scratch,
-  toolchains, synced files, git, media, documents, caches — at one muted
-  level, lighter with depth. A diagonal hatch is space that can be had back
-  (caches, sync history, package stores, build output), independent of
-  colour. Top-level directories carry a strip of their colour and a name
-  band; deeper open directories a slim label row. In **Age** mode colour is
-  the last write instead, from this week to older.
-- **Panel:** the selection (its size set large, share of the scan, files,
-  last write, and for a checkout what git says — changes, stashes, unpushed
-  commits); *Worth a look*, the largest things that could plausibly go;
-  what is marked; and the disk, free now and after the marks, with the way
-  to the review screen. Drag its left edge to resize it; double-click the
-  edge to reset.
-
-One colour is kept apart: amber marks the selection, the main action, and
-what can be had back.
-
-The kinds come from directory names and a few shapes (a bare git repository,
-`target` beside a `Cargo.toml`). Some of the names are specific to one
-machine; see `crates/disktree-core/src/classify.rs`.
-
-### Marking
-
-Space, X, Enter and the arrows act on the tile under the mouse if the mouse
-moved last, and on the keyboard selection after you use an arrow or Tab.
-
-A marked tile takes the danger colour, and so does everything inside it:
-removing a directory takes its contents with it. Marking a directory absorbs
-any marks already inside it, and something inside a marked directory cannot be
-marked or kept on its own; its panel offers to unmark the directory instead.
-Marking is reversible — press it again — and the saving is never counted twice.
-
-### Zooming and going in
-
-Scroll to magnify toward the pointer. The wheel magnifies until the directory
-under the pointer fills the view, and the next notch goes into it — one
-continuous motion, with the directory's contents growing into place. Scroll the
-other way to come back out. Enter goes into the selected directory at any
-depth, and Backspace or Escape goes up one level. `<` and `>`, beside the
-Size / Files / Age switch, go back and forward through the directories visited,
-as do `alt ←` `alt →` (also `⌘[` `⌘]` on macOS) and the mouse's side
-buttons. `+` and `-` magnify without going in; `0` resets.
-
-### Removing
-
-`c` (or **Review…**) opens the list of everything marked. Unmark anything
-there, then choose:
-
-- **Move to trash** — the default when a trash is available. On macOS that is
-  the system Trash, the same move as Finder's (on another disk, that disk's
-  own Trash; network shares often have none). Elsewhere it is `trash-put`
-  from trash-cli, then `gio trash`, then a built-in XDG trash. Recoverable
-  until the trash is emptied, so it commits directly.
-- **Delete permanently** — `rm -rf` semantics. It always asks first, in a dialog
-  that names what goes and how much comes back.
-
-When it finishes, disktree scans again so the numbers on screen match the disk,
-and shows how much free space was actually gained.
-
-## Keys
-
-| key | does |
+| Key | Action |
 | --- | --- |
-| `space` / `x` | mark or unmark the tile you point at |
-| `ctrl`-click (`⌘`-click on macOS) | mark without moving the selection |
-| `enter` | open that directory, at any depth |
-| `⌫` / `esc` | go up one directory |
-| `alt ←` `alt →` | back and forward through where you have been |
-| `←` `↑` `↓` `→` | move between tiles at this level |
-| `tab` | next largest sibling |
-| scroll | zoom toward a directory, then go into it |
-| `shift`-scroll | pan the magnified view |
-| `[` `]` | draw fewer or more levels at once |
-| `-` `=` `0` | magnify, shrink, reset the view |
-| `ctrl =` `ctrl -` `ctrl 0` (`⌘` on macOS) | interface zoom |
-| `/` | filter by name: only matches keep their colour; `enter` shows only them, `esc` clears |
-| `c` | review the marked list |
-| `t` | size, files or age: what areas and colours say |
-| `d` | disk usage or apparent size |
-| `i` | include or skip hidden entries |
-| `r` | refresh the scanned root in the background |
-| `esc` while scanning | stop the scan |
-| `v` | choose a local/SSH source and root |
-| `ctrl o` (`⌘O` on macOS) | choose another directory to scan |
-| `ctrl l` (`⌘L` on macOS) | type or paste a path to go to; `esc` puts the trail back |
-| `g` | the whole disk |
-| `p` | show or hide the selection line |
-| `o` | show it in Finder, File Explorer or the file manager |
-| right-click | open that directory in Finder, File Explorer or the file manager; a file is shown selected in its own |
-| `?` | every key |
-| `q` | quit |
+| `F2` / `F3` / `v` | Explorer / full map / table |
+| `j` `k` / `Enter` / `h` | Select / open / parent |
+| `Alt+Left` / `Alt+Right` | Back / forward in navigation history |
+| `/` / `s` / `H` / `a` | Filter / sort / hidden entries / apparent size in Explorer |
+| `i` or `F4` | Insights: types, largest files, modification age and caches |
+| `d` or `F5` | Space Changes: save a baseline with `s` and compare later |
+| `u` or `F6` | Find duplicates in this folder; `Esc` cancels |
+| `c` or `F7` | Read-only Cleanup Advisor with reasons and review guidance |
+| `,` / `t` | Settings / switch between the Omarchy palette and Mint |
+| `R` | Refresh the scan root from Explorer |
+| `Delete` or `X` | Review a single item for Trash, never the marked list |
+| `Esc` / `q` | Return from a view / quit from Explorer |
 
-On macOS the menu bar also has ⌘⇧R to show the selection in Finder, ⌘R to
-rescan, ⌘[ and ⌘] for back and forward, and ⌘Q, ⌘H and ⌘W (closing the
-window quits); other ⌘ chords are left to the system. On Linux and Windows
-the same work with ctrl, with F5 to rescan too.
+Click a tab or breadcrumb to navigate. Click a row to select, double-click to open or reveal, and right-click to go back. Split view needs at least 78 columns and 18 rows; smaller terminals use the compact list.
 
-The key list closes with `esc`, its Close button, or a click outside it.
+## Understand storage
 
-Every hint in the bar along the bottom is also a button for its key, on the
-review screen as well; `hjkl` is four keys and stays a label.
-
-On the review screen: `m` trash, `p` permanent, `!` unmark all, `enter`
-commits, `esc` goes back. Or hand the list on instead of acting on it: `s`
-saves it as a text file, one path per line, and `a` copies a prompt for a
-coding agent: free the space by removing what you picked, checking each path
-first (git work that exists nowhere else, a tool's own clean command) and
-touching nothing else. A name holding a newline is left out of the list and
-escaped in the prompt, so it cannot pass for another path.
-
-## What it measures
-
-- **Disk usage** by default: `st_blocks × 512`, the number `du` reports.
-  Apparent size (what `ls -l` shows) is one toggle away. On Btrfs, compression,
-  reflinks and snapshots mean these totals and the removal projection can
-  differ from actual physical usage and the space freed by a deletion.
-- **Hardlinks once.** Two names for one inode cost one file.
-- **Hidden entries included**, because `~/.cache` is often the biggest thing in
-  a home directory. Symlinks are not followed.
-- **The projection counts one volume.** The meter shows the scanned volume's
-  free space, so it adds up only the marks whose bytes come back to that
-  volume, by the same rule the scan bounds the volume with. With `-X`, a mark
-  on a disk mounted inside the tree, on a network share or in a snapshot
-  subvolume is left out of the projection — removing it gives its space back
-  somewhere else, or, in a snapshot, shares its blocks with the live files —
-  and the panel and the review screen say what was left out. A mark whose
-  volume cannot be told is not claimed either.
-
-The scan follows [dust](https://github.com/bootandy/dust)'s approach: one rayon
-scope per root, a completion counter per directory so no directory is built
-before its last subdirectory lands, and one bottom-up pass that aggregates sizes
-and removes duplicate hardlinks.
-
-## Choosing sources and roots
-
-Launch without a path to choose **This computer** or enter an SSH alias /
-`user@host` and press **Connect SSH**. Discovery reads that machine's mount
-namespace, not file contents. It never starts a scan or probes mounted
-network filesystems just to fill the list.
-
-Select a mount and choose **Scan selected root**, or enter an absolute
-directory path and choose **Scan directory**. Enter acts on the focused
-host/path field or the highlighted mount. Escape cancels discovery and
-returns to the current scan, or the idle welcome screen at startup.
-
-During exploration, press `v`, click the disk's name or **Source…**
-beside it, or click the disktree logo to reopen the same chooser. When
-the scan is of a whole volume, its crumb in the trail (`C:\` or `/`)
-opens it too. The source being
-browsed is shown explicitly, and connecting never retargets an existing
-scan. Changing machines on acceptance clears the old machine's marks,
-identity and navigation history; an absolute path is not an identity
-across hosts. A rescan that detects a changed or lost remote machine
-identity also clears marks, even if the SSH alias is unchanged.
-
-Pseudo-filesystems, snapshots and automount triggers are filtered out.
-Linux bind mounts and btrfs subvolumes remain individually selectable,
-even when they share a device. Free space is measured only after choosing
-a root. Explicit command-line paths and `--disk` still start directly;
-`ssh HOST --check [PATH]` remains the headless scan command.
-
-## The whole disk
-
-Click `/` (or any directory above the scanned root) in the trail, press
-`g`, run `disktree --disk`, or use the launcher's *Scan the whole disk*
-action. `g` and `--disk` scan the disk your home directory lives on — `/`
-on Omarchy and on macOS. On macOS the Data volume's second mount,
-`/System/Volumes/Data`, is skipped: it is `/Users`, `/Applications` and the
-rest again under other names.
-
-Widening is memoized: the tree already measured is handed to the wider walk
-and reused where it is reached, so going from `~` to `/` reads only what is
-outside `~` (on this machine, seconds instead of a full rescan). The current
-view stays on screen until the wider tree lands, which then opens with the
-directory you came from selected. Going back down is just navigation.
-
-Local Linux scans include distinct Btrfs subvolumes on the same filesystem,
-so a `/` scan includes Omarchy's `/home`. Overlapping mount views, known
-snapshot mounts, other disks and network filesystems remain excluded. Mount
-boundaries are checked by path before reading a directory, so an automounted
-NAS is not activated just to measure its parent. Remote scans still stop at
-every nested mount; select another mount as its own root.
-
-Local `-X` explicitly crosses mounts; remote streaming scans reject it.
-A local mark on another volume is still removed, but is not added to the
-metered volume's free-space projection.
-
-Without root, some system directories cannot be read; they are counted as
-unreadable in the top bar rather than guessed at.
-
-## On Windows
-
-The same program, with Windows' answers to the questions above:
-
-- **Disk usage** is the allocation NTFS reports for each file: whole
-  clusters, less for a compressed or sparse file, nothing for one small
-  enough to live in its file record. It arrives with the directory listing
-  itself (`FileIdExtdDirectoryInfo`), so it costs no more than the walk.
-  Hardlinks count once on NTFS.
-- **The whole disk** is the drive your profile is on, usually `C:\`. A
-  folder another volume is mounted on is a link, like a junction, and is
-  not entered, so a scan stays on one volume; `-l` follows links, and with
-  them mounted folders.
-- **Run as administrator** and the whole disk is read from NTFS's master
-  file table instead of walked, as WizTree does: one pass over the table in
-  large reads. On a 4-million-file `C:\` that took about 3.4 s against 11.2
-  s for WizTree and about 20 s for the walk. It also sees what the walk is
-  refused, such as System Volume Information. It is used only for a whole
-  NTFS drive, since a folder would still cost the whole table, and not with
-  `-l`, whose links the table does not follow. disktree flushes the volume
-  after its own removals so the rescan shows them; changes other programs
-  made seconds before may not show yet.
-  Started without admin rights, disktree walks as before. On a whole NTFS
-  drive without `-l`, or once Windows refuses the walk a folder, the side
-  panel offers **Restart as Administrator**, which reopens the same folder
-  and options through the UAC prompt; during a widening scan, the wider
-  folder being scanned.
-- **Move to trash** is the Recycle Bin, through the shell, which asks
-  before destroying anything it cannot recycle.
-- **Refused besides the rules below:** Windows, Program Files and
-  ProgramData, what Windows keeps at the top of its drive (System Volume
-  Information, Recovery, Boot, and the page and hibernation files, which
-  Settings turns off), any folder holding your profile, such as
-  `C:\Users`, and every profile in the folder Windows keeps them in
-  (`C:\Users\*`, `Public` and `Default` included), since an elevated
-  disktree may run as another account and can reach them all. What is
-  inside a profile can still be removed, as under your own. Names compare
-  without regard to case, as Windows compares them.
-- **Hidden** means a name starting with a dot, or the hidden attribute, so
-  `-H` drops `AppData` as Explorer hides it.
-- **The theme** follows Windows' light or dark setting, since there is no
-  Omarchy theme to follow. It does on macOS too, and on GNOME and KDE.
-
-## What it refuses to do
-
-The removal rules live in `crates/disktree-core/src/removal.rs`, and each one is
-tested:
-
-- only paths under the scanned root can be removed;
-- the filesystem root, the scanned root and your home directory are refused;
-- a mount point is refused, and so is anything with a mount point inside it,
-  since removing it would reach into another filesystem; permanent deletion
-  also stops at a mount boundary rather than descending into one (a btrfs
-  subvolume that is not mounted goes with its directory, as the scan shows
-  it);
-- a directory holding your home directory or a system tree is refused (on
-  macOS `/Users` is on the same volume as `/`, and `/opt` holds
-  `/opt/homebrew`);
-- system trees (`/usr`, `/etc`, `/boot`, `/var/lib`, `/nix/store`,
-  `/gnu/store`, Homebrew's prefix on macOS and Linux, …) are
-  refused even where permissions would allow it: packages own them, and
-  pacman, paccache or `journalctl --vacuum` are the tools;
-- a symlink is unlinked, never followed;
-- nothing is passed through a shell — a file called `-rf` is just a file;
-- selecting a checkout never runs a program it names: git is asked with its
-  fsmonitor, hooks and pager off, and a checkout that defines its own filter
-  drivers is not asked for its status at all ("changes unknown").
-
-## On Hyprland
-
-Hyprland tiles new windows, so disktree opens into whatever tile it is given.
-It is designed for a roomy window; float it, or give it a rule. The window
-class is `disktree`.
-
-```
-windowrule = float, class:^(disktree)$
-windowrule = size 1400 900, class:^(disktree)$
-```
-
-## Develop
-
-```sh
-make run      # release build, scanning your home directory
-make lint     # rustfmt --check, then clippy with every warning an error
-make test     # scanner, layout and removal tests, plus window-harness tests
-make test-ssh # real localhost SSH scans/errors; Linux, bun + openssh required
-make ci       # lint, then test
-```
-
-The lint gate is strict on purpose: `clippy::all` and `clippy::pedantic` are
-errors, and every exception is written down with its reason in `Cargo.toml`.
-The window-harness tests draw real frames and press real keys — including one
-that marks a directory, confirms the deletion and checks that the files are
-gone while their neighbours are not.
-
-| path | what lives there |
+| Storage Insights | Cleanup Advisor |
 | --- | --- |
-| `crates/disktree-core` | scanning, the tree, the squarified layout, free space and removal — no UI |
-| `crates/disktree-app/src/state.rs` | every action the interface can take, and the key map |
-| `crates/disktree-app/src/views.rs` | the screens |
-| `crates/disktree-app/src/treemap_view.rs` | painting the mosaic and its labels |
-| `crates/disktree-app/src/ui.rs` | the spacing, type and size scale, in `rem` |
-| `crates/disktree-app/src/tests.rs` | end-to-end tests through a real window |
-| `packaging/`, `assets/`, `Makefile` | the desktop entry, the icon, and install |
+| ![Storage classified by type and size](assets/tui/insights.png) | ![Ranked candidates and review guidance](assets/tui/advisor.png) |
 
-The interface follows the
-[GPUI Kit design guides](https://gpui-kit.com/versions/main/docs/design-guides/):
-every size is on one `rem` scale so interface zoom keeps its proportions,
-primary is reserved for what Enter does, and the only question the app asks is
-the one it cannot take back.
+Screenshots are real terminal captures using synthetic files and apparent sizes. A category is an estimate based on names and paths, not a guarantee of reclaimable space. An old modification date does not mean a file is unused. Prefer a package or model manager for shared stores.
 
-## License
+**History is opt-in.** Press `d`, refresh with `R`, then `s` to save a snapshot. Later, compare using the same scan root, folder and accounting settings. No scheduled task or background service is installed.
 
-MIT
+**Duplicates are opt-in.** Large comparisons can read many GiB. The scanner groups by length, samples large files and compares full SHA-256 digests, reusing cached hashes for unchanged files. Duplicate excess is logical content, not a prediction of free space. Sparse files and shared extents can make those numbers very different.
+
+## Before moving anything to Trash
+
+- `Delete` or `X` reviews **one** selected file or folder. A folder move includes **all contents**, even hidden or filtered entries.
+- Read the full path. Only typing uppercase `TRASH` and pressing `Enter` confirms. `Esc` cancels. There is no bulk approval, permanent deletion fallback or setting to bypass confirmation.
+- In duplicate results, the app independently compares both files byte for byte before opening a fresh confirmation. It rechecks their identities before handing off to Trash. A normal Explorer move does not require another copy to exist.
+- Desktop Trash tools operate on paths. Avoid moving items while another process changes them. Restore through your desktop Trash; it may keep using disk space until emptied separately.
+
+## Settings and local data
+
+Preferences are saved only with `s` in Settings. The default paths below honour the corresponding XDG environment variables:
+
+| Data | Default location |
+| --- | --- |
+| Preferences | `~/.config/disktree-cli/settings.json` |
+| Saved comparisons | `~/.local/state/disktree-cli/history-v1/` |
+| Duplicate hashes | `~/.cache/disktree-cli/duplicate-hashes` |
+
+The scanner has a separate cache. See `dtree --help` for storage modes and the [terminal guide](docs/explorer.md) for retention, keybindings and benchmarks.
+
+## Development and attribution
+
+- Terminal branch: [`tui`](https://github.com/Jabbslad/disktree/tree/tui). `main` tracks upstream. Terminal tags use `tui-v*` rather than the desktop release namespace.
+- [Build and review a draft](docs/tui-release.md). Next priorities are wider terminal compatibility testing and improving review guidance for shared storage.
+- [Original DiskTree documentation](https://github.com/Jabbslad/disktree/blob/tui/README.upstream.md) · [MIT license](LICENSE) · Copyright © 2026 Tobi Lütke.

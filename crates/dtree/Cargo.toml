@@ -1,0 +1,16 @@
+[package]
+name = "dtree"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository = "https://github.com/Jabbslad/disktree"
+description = "DiskTree TUI — interactive terminal disk usage explorer"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+disktree-cli = { path = "../disktree-cli" }
