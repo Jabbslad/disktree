@@ -110,7 +110,7 @@ pub(super) struct Changes {
     records: Vec<Snapshot>,
     baseline: usize,
     rows: Vec<Change>,
-    selected: usize,
+    pub(super) selected: usize,
     message: String,
     reload: bool,
     from_insights: bool,

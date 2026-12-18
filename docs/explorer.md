@@ -20,6 +20,39 @@ Use `/` to filter, `s` to change sort order, `a` to toggle apparent size,
 `v` for the table, and `?` for more controls. Space marks paths; it does
 not delete anything.
 
+## Navigation, command palette and settings
+
+Click a view in the navigation bar, or use `F2` Explorer, `F3` Map,
+`F4` Insights, `F5` Changes, `F6` Duplicates, `F7` Advisor. `v` toggles
+the table from Explorer. Compact terminals prioritise the active tab and
+`Ctrl+P`. Direct switches leave the previous analysis view and cancel its
+running job. Starting Duplicates reads file contents on request.
+
+Press `Ctrl+P` to search 18 commands by name or alias. Use up/down and
+`Enter`, or click a match. `Esc` cancels. There is deliberately no removal
+command. The palette and navigation are inactive while entering a filter,
+viewing key help or reviewing a Trash operation.
+
+Click rows to select, double-click to open or reveal them, and scroll to
+move the selection. Right-click goes up in Explorer or back from analysis
+views and menus. Click the left or right side of a group heading to change
+groups. Advisor categories and the Insights view list are clickable too.
+Hover never changes selection. Mouse clicks cannot confirm a Trash move.
+
+Press `,` for Settings. Select an option with the arrows and change it with
+left/right, Space or a click. `Enter` applies to this session; `s` applies
+and saves. `r` resets the draft to defaults, and `Esc` discards it. The startup
+view and sort settings take effect on the next launch after saving. Theme,
+hover, double-click interval and navigation visibility apply immediately upon
+accepting the settings. Disabling the bar leaves `Ctrl+P` and `,` available.
+
+Only an explicit save writes `$XDG_CONFIG_HOME/disktree-cli/settings.json`
+(default `~/.config/disktree-cli/settings.json`). The file contains six
+preferences: `mint`, `nav`, `hover`, `double_ms` (0 disables double-click;
+250, 450 or 650 ms), `startup` (0 Explorer, 1 Map, 2 Table) and `sort`
+(0 size, 1 file count, 2 modified, 3 name). No setting can bypass a removal
+confirmation or start an automatic duplicate scan.
+
 ## Cleanup Advisor
 
 Press `c` in Explorer or Insights to review the current folder recursively.

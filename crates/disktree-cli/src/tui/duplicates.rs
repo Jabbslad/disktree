@@ -17,7 +17,7 @@ pub(super) struct Duplicates {
     job: Option<Job>,
     report: Results,
     group: usize,
-    row: usize,
+    pub(super) row: usize,
     pub(super) note: String,
     previous: InputMode,
     finished: bool,
@@ -274,7 +274,7 @@ impl App {
             text(
                 buf,
                 2,
-                1,
+                3,
                 room,
                 "Incomplete scan: read errors · results may omit files",
                 p.colors[2].0,
@@ -298,6 +298,7 @@ impl App {
             return;
         };
         let size = group[0].stamp.len;
+        self.ui.arrows(2, 4, 16);
         text(
             buf,
             2,
@@ -332,6 +333,7 @@ impl App {
             .min(group.len().saturating_sub(count));
         for (i, item) in group.iter().enumerate().skip(start).take(count) {
             let y = 6 + (i - start) as u16;
+            self.mouse_row(buf, Rect::new(2, y, room, 1), i);
             let selected = i == panel.row;
             if selected {
                 fill(buf, Rect::new(2, y, room, 1), p.colors[0].1);

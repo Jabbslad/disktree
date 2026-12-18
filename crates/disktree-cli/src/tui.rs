@@ -7,15 +7,19 @@ mod advisor;
 mod benchmark;
 mod cache;
 mod changes;
+mod commands;
 mod duplicates;
 mod explorer;
 mod history;
 mod insights;
+mod interface;
 mod labels;
 mod mosaic;
+mod navbar;
 mod navigation;
 mod nested;
 mod pointer;
+mod settings;
 mod theme;
 mod trash;
 mod widgets;
@@ -141,6 +145,7 @@ pub struct App {
     fullscreen: bool,
     map_focus: bool,
     pointer: pointer::Pointer,
+    ui: interface::Interface,
     view: cache::ViewCache,
     mosaic: mosaic::MosaicCache,
     history: history::History,
@@ -192,6 +197,7 @@ impl App {
             fullscreen: false,
             map_focus: false,
             pointer: pointer::Pointer::default(),
+            ui: interface::Interface::default(),
             view: cache::ViewCache::default(),
             mosaic: mosaic::MosaicCache::default(),
             history: history::History::default(),
@@ -230,6 +236,7 @@ impl App {
                 anchor = self.selected_name();
                 self.cancel_pending_review();
                 self.duplicates.invalidate();
+                self.ui.reset_pointer();
                 self.view.clear();
                 self.advisor.invalidate();
                 self.insights.invalidate();
@@ -475,6 +482,9 @@ impl App {
             return None;
         }
 
+        if let std::ops::ControlFlow::Break(result) = self.interface_key(key) {
+            return result;
+        }
         if key.code == KeyCode::Char('c')
             && matches!(self.mode, InputMode::Normal | InputMode::Insights)
         {
@@ -717,6 +727,10 @@ impl App {
 
     /// Render the current state to a Ratatui [`Frame`].
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
+        self.draw_interface(frame);
+    }
+
+    fn draw_content(&mut self, frame: &mut Frame<'_>) {
         self.hits = Targets::default();
         if self.mode == InputMode::Advisor {
             self.draw_advisor(frame);
@@ -750,6 +764,15 @@ impl App {
             }
             return;
         }
+        let mut table_area = frame.area();
+        if self.ui.settings.nav
+            && self.mode == InputMode::Normal
+            && table_area.height >= 10
+            && table_area.width >= 32
+        {
+            table_area.y += 1;
+            table_area.height -= 1;
+        }
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -758,7 +781,7 @@ impl App {
                 Constraint::Min(5),
                 Constraint::Length(2),
             ])
-            .split(frame.area());
+            .split(table_area);
 
         self.draw_header(frame, chunks[0]);
         self.draw_space_bar(frame, chunks[1]);
@@ -912,7 +935,7 @@ impl App {
         }
     }
 
-    fn draw_table(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let Some(arena) = &self.arena else {
             let placeholder = Paragraph::new(
                 "Scanning… (subsequent runs within 15m load from cache in milliseconds)",
@@ -933,11 +956,18 @@ impl App {
             .selected
             .saturating_sub(count / 2)
             .min(kids.len().saturating_sub(count));
+        for offset in 0..count.min(kids.len().saturating_sub(first)) {
+            self.hits.rows.push((
+                Rect::new(area.x, area.y + 2 + offset as u16, area.width, 1),
+                first + offset,
+            ));
+        }
         let rows: Vec<Row<'_>> = kids
             .iter()
+            .enumerate()
             .skip(first)
             .take(count)
-            .map(|&id| {
+            .map(|(index, &id)| {
                 let node = arena.node(id);
                 let path = arena.path_of(id);
                 let marked = if self.marks.contains(&path) { "*" } else { " " };
@@ -1013,6 +1043,11 @@ impl App {
                     Span::styled(status_str, Style::default().fg(status_color)),
                     Span::styled(display_name, name_style),
                 ])
+                .style(if self.pointer.hover == Some(index) {
+                    Style::default().bg(self.palette.line)
+                } else {
+                    Style::default()
+                })
             })
             .collect();
 
@@ -1111,7 +1146,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 25u16.min(area.height.saturating_sub(2));
+    let height = 27u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1125,7 +1160,9 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
         Line::from("  Del / X              Review ONE selection for Trash"),
         Line::from("  i                    Insights for the whole folder"),
         Line::from("  d                    Compare snapshots; s saves locally"),
-        Line::from("  v                    Switch Explorer / table"),
+        Line::from("  Ctrl+P / ,           Commands / settings"),
+        Line::from("  F2–F5                Explorer, map, insights, changes"),
+        Line::from("  F6 / F7 / v          Duplicates / advisor / table"),
         Line::from("  Tab / arrows         Focus list or map / move spatially"),
         Line::from("  Alt+Left / Right     Back / forward; click a path above"),
         Line::from("  f / t                Fullscreen map / Mint or Omarchy"),
@@ -1177,6 +1214,7 @@ pub fn run_tui(
         space,
     );
 
+    app.init_interface();
     let loop_res = (|| -> io::Result<()> {
         let mut dirty = true;
         while app.exit.is_none() {
@@ -1204,38 +1242,23 @@ pub fn run_tui(
                     120
                 };
             if event::poll(Duration::from_millis(poll_ms))? {
-                let key = match event::read()? {
+                let priority = match event::read()? {
                     Event::Resize(..) => {
+                        app.ui.reset_pointer();
+                        app.pointer = pointer::Pointer::default();
                         dirty = true;
                         continue;
                     }
                     Event::Key(key) => {
                         app.pointer = pointer::Pointer::default();
-                        key
+                        app.ui.reset_pointer();
+                        dirty = true;
+                        app.handle_key(key)
                     }
-                    Event::Mouse(mouse) if app.mode == InputMode::Normal => {
-                        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                            && let Some((_, path)) =
-                                app.hits.crumbs.iter().find(|(r, _)| {
-                                    r.contains((mouse.column, mouse.row).into())
-                                })
-                        {
-                            app.pointer = pointer::Pointer::default();
-                            if let Some(path) = app.visit(path.clone()) {
-                                let _ = session.prioritize(&path);
-                            }
-                            dirty = true;
-                            continue;
-                        }
-                        let Some(code) = app.mouse(mouse, &mut dirty) else {
-                            continue;
-                        };
-                        KeyEvent::new(code, KeyModifiers::NONE)
-                    }
+                    Event::Mouse(mouse) => app.route_mouse(mouse, &mut dirty),
                     _ => continue,
                 };
-                dirty = true;
-                if let Some(prio_path) = app.handle_key(key)
+                if let Some(prio_path) = priority
                     && let Err(err) = session.prioritize(&prio_path)
                 {
                     app.update(ScanEvent::Error {

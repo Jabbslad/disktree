@@ -125,6 +125,11 @@ impl App {
             for (i, key) in report.visible().enumerate() {
                 let y = 6 + i as u16 * step;
                 let group = &report.buckets[key as usize];
+                let action = crate::tui::interface::Action::Group(i);
+                self.ui.hit(Rect::new(2, y, 35, 1), action);
+                if self.ui.hovered(action) {
+                    fill(buf, Rect::new(2, y, 35, 1), p.line);
+                }
                 if key == kind {
                     fill(buf, Rect::new(2, y, 35, 1), p.colors[0].1);
                     text(buf, 2, y, 1, "›", p.mint);
@@ -160,6 +165,7 @@ impl App {
                 );
             }
         }
+        self.ui.arrows(x, 4, kind.label().len() as u16 + 4);
         let heading = format!(
             "‹ {} ›  ·  {}/{}",
             kind.label(),
@@ -180,6 +186,7 @@ impl App {
         for (i, item) in bucket.items.iter().enumerate().skip(first).take(count)
         {
             let y = 6 + (i - first) as u16;
+            self.mouse_row(buf, Rect::new(x, y, list_width, 1), i);
             if i == panel.row {
                 fill(buf, Rect::new(x, y, list_width, 1), p.colors[0].1);
                 text(buf, x, y, 1, "›", p.mint);

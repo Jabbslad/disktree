@@ -44,11 +44,15 @@ impl App {
                 self.map_focus = tile.is_some();
                 self.pointer.hover = None;
                 *dirty = true;
-                if prev.is_some_and(|(time, p, x, y)| {
-                    time.elapsed() <= Duration::from_millis(450)
-                        && (x, y) == (mouse.column, mouse.row)
-                        && p == path
-                }) {
+                let interval = self.ui.settings.double_ms;
+                if interval > 0
+                    && prev.is_some_and(|(time, p, x, y)| {
+                        time.elapsed()
+                            <= Duration::from_millis(u64::from(interval))
+                            && (x, y) == (mouse.column, mouse.row)
+                            && p == path
+                    })
+                {
                     return Some(KeyCode::Enter);
                 }
                 self.pointer.previous =

@@ -116,6 +116,13 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
         text(buf, 2, summary_y, left, "VIEWS   ·   totals overlap", p.dim);
         for (i, label) in TABS.iter().enumerate() {
             let y = summary_y + 1 + i as u16;
+            let action = crate::tui::interface::Action::Key(
+                crate::tui::KeyCode::Char(char::from(b'1' + i as u8)),
+            );
+            app.ui.hit(Rect::new(2, y, 35, 1), action);
+            if app.ui.hovered(action) {
+                fill(buf, Rect::new(2, y, 35, 1), p.line);
+            }
             let ink = if i == panel.tab { p.mint } else { p.fg };
             if i == panel.tab {
                 fill(buf, Rect::new(2, y, 35, 1), p.colors[0].1);
@@ -135,6 +142,8 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
     let top = if split { 6 } else { 8 + count as u16 };
     let room = width - x - 2;
     let list = &report.lists[panel.tab];
+    app.ui
+        .arrows(x, top, TABS[panel.tab].chars().count() as u16 + 4);
     let title = format!(
         "‹ {} ›  ·  {}",
         TABS[panel.tab],
@@ -176,6 +185,7 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
     }
     for (i, item) in list.iter().enumerate().skip(first).take(available) {
         let y = top + 1 + (i - first) as u16;
+        app.mouse_row(buf, Rect::new(x, y, room, 1), i);
         let selected = i == panel.row;
         if selected {
             fill(buf, Rect::new(x, y, room, 1), p.colors[0].1);

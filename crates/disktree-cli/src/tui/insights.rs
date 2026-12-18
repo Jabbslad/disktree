@@ -224,7 +224,7 @@ impl Report {
 pub(super) struct Insights {
     report: Option<Report>,
     tab: usize,
-    row: usize,
+    pub(super) row: usize,
 }
 impl Insights {
     pub(super) fn invalidate(&mut self) {

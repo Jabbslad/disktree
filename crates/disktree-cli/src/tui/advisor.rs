@@ -243,8 +243,8 @@ pub(super) struct Advisor {
     previous: InputMode,
     job: Option<Job>,
     report: Option<Report>,
-    group: usize,
-    row: usize,
+    pub(super) group: usize,
+    pub(super) row: usize,
     note: String,
     pub(super) duplicates: Option<(usize, u64)>,
 }

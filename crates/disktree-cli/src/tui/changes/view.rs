@@ -128,13 +128,14 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
         _ => palette.dim,
     };
     let age = human_age(now.saturating_sub(old.saved));
+    app.ui.arrows(2, 4, 18);
     text(
         buf,
         2,
         4,
         room,
         &format!(
-            "Snapshot {}/{}  ·  saved {age}  ·  {}",
+            "‹ Snapshot {}/{} ›  ·  saved {age}  ·  {}",
             panel.baseline + 1,
             panel.records.len(),
             human_bytes(previous)
@@ -187,6 +188,7 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>) {
         .min(panel.rows.len().saturating_sub(count));
     for (i, row) in panel.rows.iter().enumerate().skip(first).take(count) {
         let y = 8 + (i - first) as u16;
+        app.mouse_row(buf, Rect::new(2, y, room, 1), i);
         let active = panel.selected == i;
         if active {
             fill(buf, Rect::new(2, y, room, 1), palette.colors[0].1);
