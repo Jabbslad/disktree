@@ -7,6 +7,7 @@ mod benchmark;
 mod cache;
 mod explorer;
 mod history;
+mod insights;
 mod labels;
 mod mosaic;
 mod navigation;
@@ -90,6 +91,7 @@ pub enum InputMode {
     #[default]
     Normal,
     Filter,
+    Insights,
     Help,
 }
 
@@ -134,6 +136,7 @@ pub struct App {
     view: cache::ViewCache,
     mosaic: mosaic::MosaicCache,
     history: history::History,
+    insights: insights::Insights,
     summaries: widgets::Summaries,
 }
 
@@ -179,6 +182,7 @@ impl App {
             view: cache::ViewCache::default(),
             mosaic: mosaic::MosaicCache::default(),
             history: history::History::default(),
+            insights: insights::Insights::default(),
             summaries: widgets::Summaries::default(),
         }
     }
@@ -207,6 +211,7 @@ impl App {
             {
                 anchor = self.selected_name();
                 self.view.clear();
+                self.insights.invalidate();
                 self.pointer = pointer::Pointer::default();
                 changed = true;
             }
@@ -413,6 +418,7 @@ impl App {
         }
 
         match self.mode {
+            InputMode::Insights => return self.insight_key(key.code),
             InputMode::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
                     self.mode = InputMode::Normal;
@@ -454,6 +460,7 @@ impl App {
             KeyCode::Char('q') => {
                 self.exit = Some(ExitAction::Quit);
             }
+            KeyCode::Char('i') => self.mode = InputMode::Insights,
             KeyCode::Char('?') => {
                 self.mode = InputMode::Help;
             }
@@ -544,6 +551,7 @@ impl App {
                 });
             }
             KeyCode::Char('H') => {
+                self.insights.invalidate();
                 let selected = self.selected_name();
                 self.options.include_hidden = !self.options.include_hidden;
                 if let Some(arena) = &mut self.arena {
@@ -619,6 +627,10 @@ impl App {
     /// Render the current state to a Ratatui [`Frame`].
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         self.hits = Targets::default();
+        if self.mode == InputMode::Insights {
+            self.draw_insights(frame);
+            return;
+        }
         if self.split {
             if !self.fullscreen
                 && (frame.area().width < 78 || frame.area().height < 18)
@@ -992,7 +1004,7 @@ impl App {
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let width = 62u16.min(area.width.saturating_sub(4));
-    let height = 20u16.min(area.height.saturating_sub(2));
+    let height = 21u16.min(area.height.saturating_sub(2));
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1001,6 +1013,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     };
     frame.render_widget(Clear, rect);
     let help = Paragraph::new(vec![
+        Line::from("  i                    Insights for the whole folder"),
         Line::from("  v                    Switch Explorer / table"),
         Line::from("  Tab / arrows         Focus list or map / move spatially"),
         Line::from("  Alt+Left / Right     Back / forward; click a path above"),
@@ -1067,12 +1080,15 @@ pub fn run_tui(
                 dirty = false;
             }
 
-            let poll_ms = if app.revalidating || !app.updating_paths.is_empty()
-            {
-                33
-            } else {
-                120
-            };
+            let poll_ms =
+                if app.mode == InputMode::Insights && app.insights.busy() {
+                    dirty = true;
+                    8
+                } else if app.revalidating || !app.updating_paths.is_empty() {
+                    33
+                } else {
+                    120
+                };
             if event::poll(Duration::from_millis(poll_ms))? {
                 let key = match event::read()? {
                     Event::Resize(..) => {

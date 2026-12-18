@@ -105,11 +105,11 @@ pub(super) fn chrome(
     }
     let keys = if w >= 78 {
         concat!(
-            "Tab focus  ↑↓←→ move  Enter open  h back  f map  ",
+            "Tab focus  Enter open  h back  f map  i insights  ",
             "t theme  / find  ? help  q"
         )
     } else {
-        "↑↓ move  Enter open  ?  q quit"
+        "Enter open  i insights  ?  q"
     };
     text(buf, 2, h - 1, w - 2, keys, palette.mint);
     let summary;

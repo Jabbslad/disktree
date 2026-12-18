@@ -20,6 +20,34 @@ Use `/` to filter, `s` to change sort order, `a` to toggle apparent size,
 `v` for the table, and `?` for more controls. Space marks paths; it does
 not delete anything.
 
+## Storage insights
+
+Press `i` for the whole current folder, including descendants. The report
+uses the current scan, hidden-file policy and allocated/apparent setting;
+the Explorer name filter does not narrow it. No files are opened, hashed,
+marked or deleted. Analysis yields between directories. New snapshots and
+subtree refreshes invalidate the report.
+
+Use `1`–`4`, `Tab` or the left/right arrows to switch lists:
+
+1. Largest files
+2. Files modified within seven days
+3. Files last modified at least 180 days ago
+4. Cache-like folders (including dependency directories)
+
+Each list shows the 32 largest nonzero entries. Its total includes all matches.
+Use `j`/`k` or up/down to select, then `Enter` after analysis to reveal the
+entry in Explorer, clearing any name filter. `Esc` or `i` closes the report.
+
+The type breakdown estimates one category per entry by name and location.
+For example, a `.gguf` or `.safetensors` file in a cache counts as an AI
+model, not twice. The separate lists overlap: the same file may also be
+recent and inside a cache folder. Nested cache folders are counted only at
+the outermost matching folder below the current path. None of these totals
+is a promise of recoverable space. Modification time is neither last access
+nor evidence of new disk usage; unknown or future dates are excluded from
+both time windows.
+
 ## Reproducing the warm redraw benchmark
 
 ```sh
