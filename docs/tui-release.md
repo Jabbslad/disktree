@@ -36,6 +36,19 @@ Alternatively an explicitly pushed `tui-v<version>` tag triggers the draft
 job; note that pushing a tag itself makes the tag public. Normal pushes do
 not create releases. The workflow never publishes a draft.
 
-Review the target commit, release notes, license, filenames and checksums in
-GitHub. If a draft for that version already exists, review it rather than
-creating a second one. Publishing is a separate manual decision.
+The hosted build job has read-only repository access. A separate job issues
+GitHub build provenance for both archives, both enclosed executables and
+`SHA256SUMS`, then verifies all five subjects against the workflow and source
+commit. Only the draft job can write releases. Builds on pull requests and
+ordinary branch pushes cannot issue these attestations.
+
+For an existing draft, dispatch `stage_only=true` on `tui`. This overrides
+`draft` and leaves all releases untouched. Download the run's `tui-linux`
+and `tui-provenance` artifacts within one day. Check the manifest and verify
+the five subjects with `gh attestation verify`, `--repo Jabbslad/disktree`,
+`--signer-workflow Jabbslad/disktree/.github/workflows/tui.yml`,
+`--deny-self-hosted-runners` and `--source-digest` set to the run's full
+commit SHA. Include the run URL and SHA in the release notes. Only attach
+these CI-produced packages, manifest and `provenance.jsonl` after verification.
+Check the target SHA and draft state again after uploading. Publishing is a
+separate manual decision.

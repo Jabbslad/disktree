@@ -16,7 +16,19 @@ This is an independently maintained terminal-focused fork of [Tobi Lütke's Disk
 
 The first beta targets **x86-64** and **ARM64** Linux. When published, the static archives and `SHA256SUMS` will appear under [Releases](https://github.com/Jabbslad/disktree/releases). Until then, build from source below.
 
-Download the archive for your architecture and `SHA256SUMS` into the same empty directory. From that directory:
+Download the archive for your architecture and `SHA256SUMS` into the same empty directory.
+
+To verify the archive's GitHub build provenance **before extracting or installing**, run the following in the download directory with a current GitHub CLI. Replace `COMMIT` with the full source commit from the release notes:
+
+```bash
+gh attestation verify "dtree-0.1.0-linux-$(uname -m).tar.gz" \
+  --repo Jabbslad/disktree --signer-workflow Jabbslad/disktree/.github/workflows/tui.yml \
+  --source-digest COMMIT --deny-self-hosted-runners
+```
+
+The same command works on the extracted `dtree` executable and `SHA256SUMS`. Add `--bundle provenance.jsonl` to use the signed bundle attached to the release instead of looking it up on GitHub.
+
+Check the archive checksum and install:
 
 ```bash
 version=0.1.0
